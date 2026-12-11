@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>CHAOS FIELD</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%238b7bff'/><text x='50' y='70' font-size='64' font-weight='900' text-anchor='middle' fill='white' font-family='sans-serif'>C</text></svg>">
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ══════════════ 메인 화면 ══════════════ -->
+  <section id="screen-main" class="screen">
+    <div class="main-inner">
+      <h1 class="logo" aria-label="CHAOS FIELD 로고">CHAOS<span>FIELD</span></h1>
+      <p class="tagline">최후의 생존자가 되어라 — 3~5인 실시간 턴제 카드 배틀</p>
+
+      <div class="main-card">
+        <input id="nickname" maxlength="12" placeholder="닉네임 입력" autocomplete="off">
+        <button id="btn-start" class="btn btn-primary btn-big">게임 시작</button>
+
+        <div id="start-panel" class="start-panel hidden">
+          <button id="btn-create" class="btn btn-accent">방 만들기</button>
+          <button id="btn-botmatch" class="btn">봇전 (혼자 하기)</button>
+          <div class="join-row">
+            <input id="join-code" maxlength="6" placeholder="방 코드" autocomplete="off">
+            <button id="btn-join" class="btn">방 참가</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="menu-row">
+        <button id="btn-help" class="btn btn-ghost">게임 설명</button>
+        <button id="btn-settings" class="btn btn-ghost">설정</button>
+      </div>
+      <p id="main-error" class="error-text" role="alert"></p>
+    </div>
+  </section>
+
+  <!-- ══════════════ 로비 (게임방) ══════════════ -->
+  <section id="screen-lobby" class="screen hidden">
+    <header class="lobby-head">
+      <h2>게임 대기실</h2>
+      <div class="lobby-head-right">
+        <button id="room-code-chip" class="code-chip" title="클릭하면 복사됩니다">
+          방 코드 <strong id="lobby-code">------</strong> <span class="copy-hint">복사</span>
+        </button>
+        <button id="btn-invite" class="btn btn-small btn-invite" title="같은 와이파이 친구에게 보낼 링크">초대 링크 복사</button>
+      </div>
+    </header>
+
+    <div class="lobby-grid">
+      <div class="lobby-left">
+        <h3 class="panel-title">플레이어 <span id="lobby-count">0/5</span></h3>
+        <ul id="lobby-players" class="player-list"></ul>
+        <p class="hint">최소 3명이 모여야 시작할 수 있습니다. 인원이 모자라면 방장이 봇을 넣을 수 있습니다.</p>
+      </div>
+
+      <div class="lobby-right">
+        <h3 class="panel-title">캐릭터 선택</h3>
+        <div id="char-grid" class="char-grid"></div>
+        <div id="char-detail" class="char-detail"></div>
+      </div>
+    </div>
+
+    <footer class="lobby-foot">
+      <button id="btn-leave" class="btn btn-ghost">나가기</button>
+      <div class="lobby-foot-right">
+        <button id="btn-add-bot" class="btn hidden">봇 추가</button>
+        <button id="btn-ready" class="btn btn-accent">준비 완료</button>
+        <button id="btn-start-game" class="btn btn-primary" disabled>게임 시작</button>
+      </div>
+    </footer>
+    <p id="lobby-error" class="error-text" role="alert"></p>
+  </section>
+
+  <!-- ══════════════ 전투 화면 ══════════════ -->
+  <section id="screen-battle" class="screen hidden">
+    <header class="battle-head">
+      <div id="turn-indicator" class="turn-indicator">…</div>
+      <div class="battle-head-right">
+        <span id="alive-count" class="chip">생존 0</span>
+        <span id="turn-timer" class="chip timer">60</span>
+      </div>
+    </header>
+
+    <div id="targeting-banner" class="targeting-banner hidden">
+      대상을 선택하세요 <button id="btn-cancel-target" class="btn btn-small">취소</button>
+    </div>
+
+    <div id="opponents" class="opponents"></div>
+
+    <div id="battle-log-wrap" class="battle-log-wrap">
+      <div id="battle-log" class="battle-log" aria-live="polite"></div>
+    </div>
+
+    <div id="my-panel" class="my-panel"></div>
+
+    <div id="hand" class="hand"></div>
+
+    <div id="gameover-overlay" class="overlay hidden">
+      <div class="overlay-card">
+        <div id="gameover-title" class="gameover-title"></div>
+        <div id="gameover-sub" class="gameover-sub"></div>
+        <button id="btn-back-lobby" class="btn btn-primary">로비로 돌아가기</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ 모달: 게임 설명 ══════════════ -->
+  <div id="modal-help" class="overlay hidden">
+    <div class="overlay-card modal-scroll">
+      <h2>게임 설명</h2>
+      <div class="help-rules">
+        <p><strong>CHAOS FIELD</strong>는 3~5인이 서로 적대하는 개인전 턴제 카드 배틀입니다.</p>
+        <ul>
+          <li>모든 플레이어는 HP 30으로 시작하며, HP가 0이 되면 사망합니다.</li>
+          <li>자신의 턴에 카드 한 장(기본 공격 / 스킬 / 궁극기)을 사용하거나 턴을 넘깁니다.</li>
+          <li>궁극기는 캐릭터당 게임에서 1회만 사용할 수 있습니다.</li>
+          <li>동일한 상태이상은 중첩되지 않습니다 (지속시간 갱신).</li>
+          <li>마지막까지 살아남은 플레이어가 승리합니다.</li>
+          <li>턴 제한 시간(60초)이 지나면 자동으로 턴을 넘깁니다.</li>
+          <li>봇전: 메인에서 "봇전"을 누르면 봇 2명과 바로 대전할 수 있고, 방장은 로비에서 봇을 추가하거나 뺄 수 있습니다.</li>
+        </ul>
+      </div>
+      <h3>캐릭터</h3>
+      <div id="help-chars" class="help-chars"></div>
+      <button class="btn btn-primary modal-close">닫기</button>
+    </div>
+  </div>
+
+  <!-- ══════════════ 모달: 설정 ══════════════ -->
+  <div id="modal-settings" class="overlay hidden">
+    <div class="overlay-card">
+      <h2>설정</h2>
+      <label class="setting-row">
+        <span>사운드 효과</span>
+        <input type="checkbox" id="setting-sound" checked>
+      </label>
+      <label class="setting-row">
+        <span>화면 흔들림 효과</span>
+        <input type="checkbox" id="setting-shake" checked>
+      </label>
+      <button class="btn btn-primary modal-close">닫기</button>
+    </div>
+  </div>
+
+  <!-- 전역 배너: 어떤 화면(로비/전투)에서도 표시되도록 화면 섹션 밖에 둔다 -->
+  <div id="reconnect-banner" class="reconnect-banner hidden">서버와 연결이 끊겼습니다. 재접속 중…</div>
+  <div id="toast" class="toast hidden"></div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script type="module" src="/js/main.js"></script>
+</body>
+</html>
