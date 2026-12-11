@@ -87,8 +87,17 @@ export function flush() {
   queuedMs = 0;
   const s = app.state;
   if (!s) return;
+  const prevHp = app.shown?.players?.[app.myId]?.hp;
   app.shown = clone(s);
   app.deathHold = false;
+  // 큐를 건너뛰어 turnStart 비트가 사라져도 '그동안' 요약은 남긴다
+  if (app.awayOn && s.status === 'active' && s.currentPlayerId === app.myId && !s.pending) {
+    const hp = s.players?.[app.myId]?.hp;
+    const sum = awaySummary(s) || (prevHp != null && hp != null && prevHp !== hp ? `그동안: HP ${prevHp} -> ${hp}` : '');
+    app.away = [];
+    app.awayOn = false;
+    if (sum) setTicker(sum, 'away', 2200);
+  }
   clearDuel(true);
   hooks.renderBoard();
   hooks.renderInput();
@@ -284,7 +293,7 @@ function buildBeats(state, events) {
         break;
       case 'hauntResult':
         push(bm('hauntResult'), () => {
-          const txt = ev.result === 'boon' ? '떡고물 +1장' : ev.amount > 0 ? `딱밤 -${ev.amount}` : '딱밤 빗나감';
+          const txt = ev.result === 'boon' ? (ev.amount > 0 ? `떡고물 +${ev.amount}장` : '떡고물 꽝') : ev.amount > 0 ? `딱밤 -${ev.amount}` : '딱밤 빗나감';
           floatText(ev.targetId, txt, 'ghost');
           setTicker(`${nk(ev.fromId)} 유령의 참견: ${nk(ev.targetId)} ${txt}`);
           sound('ghost');
@@ -317,7 +326,8 @@ function buildBeats(state, events) {
     ms: 0,
     run: () => {
       app.shown = clone(state);
-      if (app.deathHold) { app.deathHold = false; hooks.renderInput(); }
+      // 유령 패널 보류는 내 탈락이 들어 있는 묶음에서만 푼다 (앞선 묶음의 수렴 비트가 먼저 풀면 랙이 떨어지기 전에 유령 패널이 뜬다)
+      if (app.deathHold && events.some((e) => e.type === 'death' && e.targetId === app.myId)) { app.deathHold = false; hooks.renderInput(); }
       hooks.renderBoard();
       if (duel && !duel.done && !(state.status === 'active' && state.pending)) scheduleExit(300);
       if (!duel || duel.done) renderIdle();
@@ -833,7 +843,7 @@ function beatHeal(ev, r) {
   sound('heal');
   setTimeout(() => applyHp(ev.targetId, ev, ev.amount), staticMode() ? 0 : 160 * r);
   if (ev.targetId === app.myId && app.awayOn) app.away.push({ kind: 'heal', amount: ev.amount });
-  if (/입털기/.test(ev.cause || '')) floatText(ev.targetId, '+1 입털기', 'green');
+  if (/입털기/.test(ev.cause || '')) floatText(ev.targetId, '입털기!', 'green');
   return 0;
 }
 

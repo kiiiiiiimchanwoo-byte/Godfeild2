@@ -68,7 +68,9 @@ export function tip(id) {
 }
 
 function blocked() {
-  return !!(app?.state?.fastForward || (app?.info && app.info.until > Date.now()));
+  // 첫 판 브리핑 카드가 떠 있는 동안에도 보류 (같은 자리에 겹침)
+  const brief = !$('#brief-card').classList.contains('hidden');
+  return !!(brief || app?.state?.fastForward || (app?.info && app.info.until > Date.now()));
 }
 
 function show(id) {
