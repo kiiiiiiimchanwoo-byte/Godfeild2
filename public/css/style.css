@@ -777,6 +777,9 @@ input:focus { border-color: var(--primary2); background: rgba(0, 0, 0, .35); box
 .settings-card { text-align: left; }
 .settings-card h2 { text-align: center; }
 .help-event h4 { color: #ffc0e6; }
+.help-cardtype.weapon h4 { color: #ff7a7a; }
+.help-cardtype.armor h4 { color: #5cc8ff; }
+.help-cardtype.item h4 { color: var(--gold); }
 .help-event p { color: var(--text); }
 
 /* 좁은 폭: 헤더 압축 */
@@ -848,6 +851,9 @@ input:focus { border-color: var(--primary2); background: rgba(0, 0, 0, .35); box
 /* reduced motion: 모든 키프레임 즉시 */
 @media (prefers-reduced-motion: reduce) {
   .stage-stamp.slam, .stage-ribbon.sweep { animation: none !important; }
+  /* 숫자/잔상 바는 유지 */
+  .hp-ghost { transition-duration: .45s !important; }
+  .hp-fill { transition-duration: .08s !important; }
 }
 
 /* 오버레이 / 모달 */
