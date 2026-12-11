@@ -7,6 +7,7 @@
  *  - ability: {…} → 자기 턴에 직접 쓰는 패시브 (턴을 소비한다)
  */
 
+/** CLASSIC 규칙의 기본 최대 HP (실제 HP 는 state.rules.maxHp) */
 export const MAX_HP = 30;
 
 /**
@@ -92,7 +93,7 @@ export const CHARACTERS = {
     passives: [
       {
         name: '이동둘리주',
-        desc: '자기 턴에 이동둘리주 노래를 불러 HP를 5 회복한다. 최대 HP 30. (턴 소비)',
+        desc: '자기 턴에 이동둘리주 노래를 불러 HP를 5 회복한다 (과열만큼 추가). 턴 소비.',
         ability: { key: 'song', needsTarget: false, effectText: '회복 5', chanceText: '100%' },
       },
     ],
@@ -107,7 +108,7 @@ export const CHARACTERS = {
     passives: [
       {
         name: '입털기',
-        desc: '무기 공격으로 피해를 주면 50% 확률로 자신의 HP를 1 회복한다. 최대 HP 30 초과 불가.',
+        desc: '무기 공격으로 피해를 주면 50% 확률로 자신의 HP를 1 회복한다. 최대 HP 초과 불가.',
         auto: true, effectText: '회복 1', chanceText: '50%',
       },
     ],

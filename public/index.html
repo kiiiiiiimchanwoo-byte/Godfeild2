@@ -14,7 +14,7 @@
   <section id="screen-main" class="screen">
     <div class="main-inner">
       <h1 class="logo" aria-label="CHAOS FIELD 로고">CHAOS<span>FIELD</span></h1>
-      <p class="tagline">최후의 생존자가 되어라 — 3~5인 실시간 턴제 카드 배틀</p>
+      <p class="tagline">끝까지 버티면 이긴다 - 3~5인 실시간 카드 난투</p>
 
       <div class="main-card">
         <input id="nickname" maxlength="12" placeholder="닉네임 입력" autocomplete="off">
@@ -43,21 +43,22 @@
     <header class="lobby-head">
       <h2>게임 대기실</h2>
       <div class="lobby-head-right">
-        <button id="room-code-chip" class="code-chip" title="클릭하면 복사됩니다">
+        <button id="room-code-chip" class="code-chip" title="누르면 복사">
           방 코드 <strong id="lobby-code">------</strong> <span class="copy-hint">복사</span>
         </button>
-        <button id="btn-invite" class="btn btn-small btn-invite" title="같은 와이파이 친구에게 보낼 링크">초대 링크 복사</button>
+        <button id="btn-invite" class="btn btn-small btn-invite">초대 링크 복사</button>
       </div>
     </header>
 
     <div class="lobby-grid">
       <div class="lobby-left">
-        <h3 class="panel-title">플레이어 <span id="lobby-count">0/5</span></h3>
+        <h3 class="panel-title">플레이어 <span id="lobby-count">0/5</span> <em id="lobby-series" class="lobby-series"></em></h3>
         <ul id="lobby-players" class="player-list"></ul>
-        <p class="hint">최소 3명이 모여야 시작할 수 있습니다. 인원이 모자라면 방장이 봇을 넣을 수 있습니다.</p>
+        <p class="hint">3명 모이면 시작! 모자라면 방장이 봇을 넣을 수 있어요.</p>
       </div>
 
       <div class="lobby-right">
+        <div id="room-options" class="room-options"></div>
         <h3 class="panel-title">캐릭터 선택</h3>
         <div id="char-grid" class="char-grid"></div>
         <div id="char-detail" class="char-detail"></div>
@@ -67,6 +68,7 @@
     <footer class="lobby-foot">
       <button id="btn-leave" class="btn btn-ghost">나가기</button>
       <div class="lobby-foot-right">
+        <button id="btn-lobby-talk" class="btn talk-mini">말</button>
         <button id="btn-add-bot" class="btn hidden">봇 추가</button>
         <button id="btn-ready" class="btn btn-accent">준비 완료</button>
         <button id="btn-start-game" class="btn btn-primary" disabled>게임 시작</button>
@@ -75,43 +77,79 @@
     <p id="lobby-error" class="error-text" role="alert"></p>
   </section>
 
-  <!-- ══════════════ 전투 화면 ══════════════ -->
-  <section id="screen-battle" class="screen hidden">
+  <!-- ══════════════ 전투 화면 (한 화면 전투판) ══════════════ -->
+  <section id="screen-battle" class="screen battle hidden" data-heat="0">
     <header class="battle-head">
-      <div id="turn-indicator" class="turn-indicator">…</div>
+      <div id="turn-ribbon" class="turn-ribbon"></div>
+      <div id="turn-indicator" class="turn-indicator"></div>
       <div class="battle-head-right">
-        <span id="alive-count" class="chip">생존 0</span>
-        <span id="turn-timer" class="chip timer">60</span>
+        <span id="round-chip" class="chip">R1</span>
+        <button id="heat-chip" class="chip heat hidden">과열 +0</button>
+        <span id="alive-count" class="chip">생존 0 · 덱 0</span>
+        <span id="turn-timer" class="chip timer"></span>
+        <span id="ff-chip" class="chip ff hidden">빨리 감기</span>
+        <button id="btn-poke" class="btn btn-small hidden">재촉</button>
+        <button id="btn-menu" class="btn btn-small">메뉴</button>
       </div>
     </header>
-
-    <div id="targeting-banner" class="targeting-banner hidden">
-      대상을 선택하세요 <button id="btn-cancel-target" class="btn btn-small">취소</button>
-    </div>
-
-    <div id="defense-bar" class="defense-bar hidden">
-      <div id="defense-text" class="defense-text"></div>
-      <div id="defense-btns" class="defense-btns hidden">
-        <button id="btn-defend" class="btn btn-primary btn-small">방어하기</button>
-        <button id="btn-take-hit" class="btn btn-small">그냥 맞기</button>
-      </div>
-    </div>
-
     <div id="opponents" class="opponents"></div>
-
-    <div id="battle-log-wrap" class="battle-log-wrap">
-      <div id="battle-log" class="battle-log" aria-live="polite"></div>
+    <div id="stage" class="stage">
+      <div id="fuse" class="fuse"><i></i></div>
+      <button id="chaos-chip" class="chaos-chip hidden"></button>
+      <div id="stage-duel" class="stage-duel" aria-hidden="true"></div>
+      <div id="stage-focus" class="stage-focus hidden"></div>
+      <div id="stage-prompt" class="stage-prompt">
+        <div id="prompt-text" class="prompt-text"></div>
+        <div id="prompt-sub" class="prompt-sub"></div>
+        <div id="prompt-btns" class="prompt-btns">
+          <button id="btn-swing" class="btn swing-toggle hidden">풀스윙</button>
+          <button id="btn-confirm-card" class="btn btn-primary hidden">쓰기</button>
+          <button id="btn-suggest" class="btn hidden">추천</button>
+          <button id="btn-defend" class="btn btn-primary hidden">막기</button>
+          <button id="btn-take-hit" class="btn hidden">그냥 맞기</button>
+          <button id="btn-bounce" class="btn btn-primary hidden">되돌려 보내기</button>
+          <button id="btn-wake" class="btn btn-primary hidden">내가 할게요</button>
+          <button id="btn-cancel-target" class="btn hidden">취소</button>
+        </div>
+      </div>
+      <div id="stage-ribbon" class="stage-ribbon hidden"></div>
+      <div id="brief-card" class="brief-card hidden"></div>
+      <div id="stage-stamp" class="stage-stamp hidden"></div>
+      <button id="stage-ticker" class="stage-ticker"></button>
     </div>
-
-    <div id="my-panel" class="my-panel"></div>
-
-    <div id="hand" class="hand"></div>
-
+    <div id="tip-bubble" class="tip-bubble hidden"><span></span><button class="btn btn-small">확인</button></div>
+    <div id="react-chips" class="react-chips"></div>
+    <div class="my-row">
+      <div id="my-panel" class="my-panel"></div>
+      <button id="btn-ability" class="pill hidden"></button>
+      <button id="btn-talk" class="talk-btn">말</button>
+    </div>
+    <div id="hand" class="rack"></div>
+    <div id="ghost-panel" class="ghost-panel hidden"></div>
+    <div id="log-sheet" class="sheet hidden"><div class="sheet-inner"><div class="sheet-head">기록<button class="btn btn-small sheet-close">닫기</button></div><div id="battle-log" class="battle-log" aria-live="polite"></div></div></div>
+    <div id="menu-sheet" class="sheet menu-sheet hidden"><div class="sheet-inner">
+      <div class="sheet-head">메뉴<button class="btn btn-small sheet-close">닫기</button></div>
+      <div class="menu-list">
+        <button id="menu-log" class="btn">기록 보기</button>
+        <button id="menu-settings" class="btn">설정</button>
+        <button id="menu-help" class="btn">게임 설명</button>
+        <button id="menu-leave" class="btn btn-danger">나가기 (기권)</button>
+      </div>
+    </div></div>
+    <div id="talk-tray" class="talk-tray hidden"></div>
     <div id="gameover-overlay" class="overlay hidden">
-      <div class="overlay-card">
+      <div class="overlay-card result-card">
         <div id="gameover-title" class="gameover-title"></div>
         <div id="gameover-sub" class="gameover-sub"></div>
-        <button id="btn-back-lobby" class="btn btn-primary">로비로 돌아가기</button>
+        <div id="recap" class="recap"></div>
+        <div id="recap-hl" class="recap-hl"></div>
+        <div id="rematch-row" class="rematch-row"></div>
+        <div id="series-line" class="series-line"></div>
+        <div class="gameover-btns">
+          <button id="btn-rematch" class="btn btn-primary">한 판 더</button>
+          <button id="btn-go-talk" class="btn">말</button>
+          <button id="btn-back-lobby" class="btn btn-ghost">로비로</button>
+        </div>
       </div>
     </div>
   </section>
@@ -121,20 +159,25 @@
     <div class="overlay-card modal-scroll">
       <h2>게임 설명</h2>
       <div class="help-rules">
-        <p><strong>CHAOS FIELD</strong>는 3~5인이 서로 적대하는 개인전 턴제 카드 배틀입니다.</p>
+        <p><strong>CHAOS FIELD</strong>: 3~5명이 서로 때리는 개인전 카드 배틀. 끝까지 살아남으면 승리!</p>
         <ul>
-          <li>모든 플레이어는 HP 30, 카드 6장으로 시작합니다. HP가 0이 되면 사망합니다.</li>
-          <li>모두가 같은 덱을 씁니다. 자기 턴이 시작되면 카드를 1장 뽑습니다. (손패 최대 9장)</li>
-          <li>자기 턴에는 다음 중 하나를 합니다: <b>무기</b>로 적 공격 / <b>아이템</b> 사용 / <b>기도</b> (카드 2장 받고 턴 종료).</li>
-          <li>무기로 공격받으면 손패의 <b>방어구</b>를 골라 막습니다. 여러 장을 겹쳐 쓸 수 있고, 받는 피해 = 공격력 - 방어력 합입니다.</li>
-          <li>방어 제한 시간(20초)이 지나면 방어 없이 맞습니다. 관통 무기는 방어구로 막을 수 없습니다.</li>
-          <li>캐릭터마다 고유 패시브가 있습니다. 공격기는 없고, 공격은 전부 카드로 합니다.</li>
-          <li>동일한 상태이상은 중첩되지 않습니다 (지속시간 갱신).</li>
-          <li>90턴이 넘으면 필드가 무너져 매 턴 시작마다 HP가 깎입니다.</li>
-          <li>마지막까지 살아남은 플레이어가 승리합니다. 턴 제한 시간(60초)이 지나면 자동으로 턴을 넘깁니다.</li>
-          <li>봇전: 메인에서 "봇전"을 누르면 봇 2명과 바로 대전할 수 있고, 방장은 로비에서 봇을 추가하거나 뺄 수 있습니다.</li>
+          <li>내 턴 = <b>아이템 1장(선택)</b> + <b>마무리 1번</b> (무기 공격 / 기도 / 패스).</li>
+          <li>턴 시작에 1장 뽑기. 기도하면 2장 받고 턴 끝. 손패는 최대 9장.</li>
+          <li>무기를 누르고 상대를 누르면 공격. 타일 숫자가 <b>실제 공격력</b>이에요.</li>
+          <li><b>겹쳐 치기</b>: 같은 무기 최대 3장을 한 번에. 두 장 = 두 배.</li>
+          <li><b>풀스윙</b>: 공격 2배, 명중 반토막, 빗나가면 내가 -2.</li>
+          <li>맞을 땐 방어구를 골라 [막기]. 피해 = 공격 - 방어 합. 딱 맞추면 <b>칼방어</b>로 공격자 -2.</li>
+          <li><b>받아치기</b>: 책임 전가(떠넘기기), 물귀신 작전(같이 맞기), 고무장갑(무기 압수).</li>
+          <li><b>수상한 도시락</b>: 붙이면 째깍째깍. 든 사람이 무기로 피해를 주면 넘어가요. 터지면 8 피해.</li>
+          <li><b>과열</b>: 라운드가 지날수록 모든 무기 +1 (최대 +3). 둘만 남으면 +2.</li>
+          <li><b>혼돈 이벤트</b>: 짝수 라운드마다 필드 규칙이 바뀌어요. 한 라운드 전에 예고!</li>
+          <li><b>원한</b>: 마지막으로 나를 때린 사람에게 되갚으면 +2. 막타를 치면 카드 2장을 챙기지만 <b>현상범</b>이 돼요.</li>
+          <li>탈락하면 <b>유령</b>: 유언장으로 손패를 물려주고, 우승자를 찍고, 한 바퀴에 한 번 참견!</li>
+          <li>턴 45초, 방어 15초. 60턴이 넘으면 필드가 무너져요.</li>
         </ul>
       </div>
+      <h3>혼돈 이벤트</h3>
+      <div id="help-events" class="help-chars"></div>
       <h3>캐릭터 패시브</h3>
       <div id="help-chars" class="help-chars"></div>
       <h3>카드</h3>
@@ -145,16 +188,20 @@
 
   <!-- ══════════════ 모달: 설정 ══════════════ -->
   <div id="modal-settings" class="overlay hidden">
-    <div class="overlay-card">
+    <div class="overlay-card modal-scroll settings-card">
       <h2>설정</h2>
-      <label class="setting-row">
-        <span>사운드 효과</span>
-        <input type="checkbox" id="setting-sound" checked>
-      </label>
-      <label class="setting-row">
-        <span>화면 흔들림 효과</span>
-        <input type="checkbox" id="setting-shake" checked>
-      </label>
+      <label class="setting-row"><span>사운드</span><input type="checkbox" id="setting-sound" checked></label>
+      <label class="setting-row"><span>화면 흔들림</span><input type="checkbox" id="setting-shake" checked></label>
+      <label class="setting-row"><span>진동</span><input type="checkbox" id="setting-vibe" checked></label>
+      <label class="setting-row"><span>말풍선 보기</span><input type="checkbox" id="setting-bubble" checked></label>
+      <div class="setting-row"><span>연출 속도</span>
+        <span class="seg" id="setting-speed">
+          <button type="button" data-speed="normal" class="seg-btn">보통</button>
+          <button type="button" data-speed="fast" class="seg-btn">빠르게</button>
+        </span>
+      </div>
+      <label class="setting-row"><span>도움말 풍선</span><input type="checkbox" id="setting-tips" checked></label>
+      <button id="btn-tips-reset" class="btn tips-reset">도움말 다시 보기</button>
       <button class="btn btn-primary modal-close">닫기</button>
     </div>
   </div>
@@ -162,6 +209,9 @@
   <!-- 전역 배너: 어떤 화면(로비/전투)에서도 표시되도록 화면 섹션 밖에 둔다 -->
   <div id="reconnect-banner" class="reconnect-banner hidden">서버와 연결이 끊겼습니다. 재접속 중…</div>
   <div id="toast" class="toast hidden"></div>
+  <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
+  <div id="bubble-layer" class="bubble-layer" aria-hidden="true"></div>
+  <div id="whiteout" class="whiteout" aria-hidden="true"></div>
 </div>
 
 <script src="/socket.io/socket.io.js"></script>

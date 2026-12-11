@@ -1,22 +1,17 @@
 /**
- * 렌더링 계층 (게임 로직 없음 — SPEC 8.8 핵심 로직과 UI 분리).
+ * 렌더링 계층 (게임 로직 없음).
+ *  - renderInput(app): app.state 기준 즉시 (랙, 프롬프트, 버튼, 대상 펄스, 유령 패널, 타이머)
+ *  - renderBoard(app): app.shown 기준 (상대 줄, 내 바 HP/상태, 헤더 칩) - 비트 큐가 호출
  * 모든 사용자 텍스트는 textContent 로만 삽입한다 (XSS 방지).
  */
+import { $, $$, h, ellip, josa, badge, charOf, nick, modsText, STATUS_META, statusCount, DEFAULT_EVENTS, DEFAULT_PHRASES, reducedMotion } from './util.js';
+import { ctxOf, abilityInfo, targetsFor, myDecision, statusSentence, hasStatus, statusOf } from './input.js';
+import { renderRack } from './rack.js';
 
-const $ = (sel) => document.querySelector(sel);
-
-export const els = {
-  screens: {
-    main: () => $('#screen-main'),
-    lobby: () => $('#screen-lobby'),
-    battle: () => $('#screen-battle'),
-  },
-};
+/* ═══════════════ 공통 ═══════════════ */
 
 export function showScreen(name) {
-  for (const key of ['main', 'lobby', 'battle']) {
-    els.screens[key]().classList.toggle('hidden', key !== name);
-  }
+  for (const key of ['main', 'lobby', 'battle']) $(`#screen-${key}`).classList.toggle('hidden', key !== name);
 }
 
 export function toast(msg, ms = 2200) {
@@ -32,6 +27,9 @@ export function setError(id, msg) {
   if (el) el.textContent = msg || '';
 }
 
+const eventsOf = (app) => app.meta?.events || DEFAULT_EVENTS;
+export const phrasesOf = (app) => app.meta?.phrases?.length ? app.meta.phrases : DEFAULT_PHRASES;
+
 /* ═══════════════ 로비 ═══════════════ */
 
 export function renderLobby(app) {
@@ -39,80 +37,58 @@ export function renderLobby(app) {
   if (!room) return;
   $('#lobby-code').textContent = room.code;
   $('#lobby-count').textContent = `${room.players.length}/${room.maxPlayers}`;
+  const games = room.series?.games || 0;
+  $('#lobby-series').textContent = games > 0 ? `오늘 ${games + 1}판째` : '';
+  const winsOf = (id) => room.series?.wins?.find((w) => w.id === id)?.n || 0;
 
-  // 플레이어 목록
   const list = $('#lobby-players');
   list.replaceChildren();
   for (const p of room.players) {
-    const li = document.createElement('li');
-    const emoji = document.createElement('span');
-    emoji.className = 'p-emoji';
-    if (p.charId) { emoji.textContent = characters[p.charId].mark; emoji.style.setProperty('--char-color', characters[p.charId].color); }
-    else { emoji.textContent = '?'; emoji.classList.add('none'); }
-    // 닉네임 + (아래 줄) 캐릭터명: 가로 폭을 배지/버튼에 양보
-    const nameWrap = document.createElement('div');
-    nameWrap.className = 'p-name';
-    const nameText = document.createElement('div');
-    nameText.className = 'p-name-text';
-    nameText.textContent = p.nickname + (p.id === myId ? ' (나)' : '');
-    const charLabel = document.createElement('div');
-    charLabel.className = 'p-char';
-    charLabel.textContent = p.charId ? characters[p.charId].name : '선택 중…';
-    nameWrap.append(nameText, charLabel);
-    const badges = document.createElement('span');
-    badges.className = 'p-badges';
+    const li = h('li');
+    li.dataset.playerId = p.id;
+    const em = h('span', 'p-emoji');
+    if (p.charId && characters[p.charId]) { em.textContent = characters[p.charId].mark; em.style.setProperty('--char-color', characters[p.charId].color); }
+    else { em.textContent = '?'; em.classList.add('none'); }
+    const nameWrap = h('div', 'p-name');
+    nameWrap.append(h('div', 'p-name-text', p.nickname + (p.id === myId ? ' (나)' : '')),
+      h('div', 'p-char', p.charId ? characters[p.charId]?.name : '고르는 중...'));
+    const badges = h('span', 'p-badges');
+    const w = winsOf(p.id);
+    if (w > 0) badges.append(makeBadge(`${w}승`, 'badge-win'));
     if (p.isBot) badges.append(makeBadge('봇', 'badge-bot'));
     if (p.id === room.hostId) badges.append(makeBadge('방장', 'badge-host'));
     if (!p.connected) badges.append(makeBadge('오프라인', 'badge-off'));
     else if (p.ready) badges.append(makeBadge('준비됨', 'badge-ready'));
     else if (p.id !== room.hostId) badges.append(makeBadge('대기', 'badge-wait'));
-    li.append(emoji, nameWrap, badges);
+    li.append(em, nameWrap, badges);
     if (p.isBot && room.hostId === myId) {
-      const kick = document.createElement('button');
-      kick.className = 'p-kick';
+      const kick = h('button', 'p-kick', 'x');
       kick.dataset.botId = p.id;
-      kick.title = '봇 빼기';
       kick.setAttribute('aria-label', `${p.nickname} 빼기`);
-      kick.textContent = '×';
       li.append(kick);
     }
     list.append(li);
   }
 
-  // 캐릭터 그리드
+  renderRoomOptions(app);
+
   const me = room.players.find((p) => p.id === myId);
   const grid = $('#char-grid');
   grid.replaceChildren();
   for (const char of Object.values(characters)) {
-    const tile = document.createElement('button');
-    tile.className = 'char-tile';
+    const tile = h('button', 'char-tile');
     tile.dataset.charId = char.id;
     const takenBy = room.players.find((p) => p.charId === char.id && p.id !== myId);
-    if (takenBy && !takenBy.isBot) tile.classList.add('taken'); // 봇이 가진 캐릭터는 골라도 봇이 양보
+    if (takenBy && !takenBy.isBot) tile.classList.add('taken');
     if (me?.charId === char.id) tile.classList.add('selected');
-    const em = document.createElement('div');
-    em.className = 'c-emoji';
-    em.textContent = char.mark;
+    const em = h('div', 'c-emoji', char.mark);
     em.style.setProperty('--char-color', char.color);
-    const nm = document.createElement('div');
-    nm.className = 'c-name';
-    nm.textContent = char.name;
-    const pos = document.createElement('div');
-    pos.className = 'c-pos';
-    pos.textContent = char.position.split(' / ')[0];
-    tile.append(em, nm, pos);
-    if (takenBy) {
-      const t = document.createElement('div');
-      t.className = 'c-taken-by';
-      t.textContent = takenBy.nickname;
-      tile.append(t);
-    }
+    tile.append(em, h('div', 'c-name', char.name), h('div', 'c-pos', char.position.split(' / ')[0]));
+    if (takenBy) tile.append(h('div', 'c-taken-by', ellip(takenBy.nickname, 5)));
     grid.append(tile);
   }
-
   renderCharDetail(app, me?.charId || app.previewCharId);
 
-  // 하단 버튼
   const isHost = room.hostId === myId;
   const readyBtn = $('#btn-ready');
   readyBtn.textContent = me?.ready ? '준비 해제' : '준비 완료';
@@ -124,43 +100,43 @@ export function renderLobby(app) {
     && room.players.every((p) => p.charId && (p.ready || p.id === room.hostId));
   startBtn.disabled = !everyoneSet;
   $('#btn-add-bot').classList.toggle('hidden', !isHost || room.players.length >= room.maxPlayers);
-  startBtn.textContent = room.players.length < room.minPlayers
-    ? `게임 시작 (${room.players.length}/${room.minPlayers}명)`
-    : '게임 시작';
+  startBtn.textContent = room.players.length < room.minPlayers ? `시작 (${room.players.length}/${room.minPlayers}명)` : '게임 시작';
+}
+
+function renderRoomOptions(app) {
+  const { room, myId } = app;
+  const box = $('#room-options');
+  box.replaceChildren();
+  const opts = room.options || { chaosEvents: true, ghostMeddle: true };
+  const isHost = room.hostId === myId;
+  box.append(h('div', 'ro-title', '방 옵션'));
+  for (const [key, label, hint] of [['chaosEvents', '혼돈 이벤트', '짝수 라운드마다 필드 규칙 변경'], ['ghostMeddle', '유령 참견', '탈락자가 딱밤/떡고물로 참견']]) {
+    const on = opts[key] !== false;
+    const row = h(isHost ? 'button' : 'div', `ro-row${on ? ' on' : ''}`);
+    row.dataset.opt = key;
+    const txt = h('span', 'ro-text');
+    txt.append(h('b', '', label), h('small', '', hint));
+    row.append(txt, h('span', 'ro-state', isHost ? (on ? '켜짐' : '꺼짐') : `${label} ${on ? '켜짐' : '꺼짐'}`));
+    if (isHost) { row.type = 'button'; row.setAttribute('aria-pressed', String(on)); row.classList.add('ro-toggle'); }
+    box.append(row);
+  }
 }
 
 function makeBadge(text, cls) {
-  const b = document.createElement('span');
-  b.className = `badge ${cls}`;
-  b.textContent = text;
-  return b;
+  return h('span', `badge ${cls}`, text);
 }
 
 export function renderCharDetail(app, charId) {
   const box = $('#char-detail');
+  box.replaceChildren();
   if (!charId || !app.characters[charId]) {
-    box.replaceChildren();
-    const p = document.createElement('p');
-    p.className = 'hint';
-    p.textContent = '캐릭터를 선택하면 상세 정보가 표시됩니다.';
-    box.append(p);
+    box.append(h('p', 'hint', '캐릭터를 고르면 설명이 나와요.'));
     return;
   }
   const char = app.characters[charId];
-  box.replaceChildren();
-  const h = document.createElement('h4');
-  h.textContent = char.name;
-  const pos = document.createElement('div');
-  pos.className = 'cd-pos';
-  pos.textContent = char.position;
-  box.append(h, pos);
-  for (const pas of char.passives) {
-    box.append(skillLine(passiveLabel(pas), pas.name, pas.desc, 'pas'));
-  }
-  const note = document.createElement('p');
-  note.className = 'hint';
-  note.textContent = '공격은 모든 캐릭터가 공용 덱의 무기/방어구/아이템 카드로 한다.';
-  box.append(note);
+  box.append(h('h4', '', char.name), h('div', 'cd-pos', char.position));
+  for (const pas of char.passives) box.append(skillLine(passiveLabel(pas), pas.name, pas.desc, 'pas'));
+  box.append(h('p', 'hint', '공격은 모두 공용 덱 카드로! 캐릭터는 패시브만 달라요.'));
 }
 
 function passiveLabel(pas) {
@@ -169,554 +145,892 @@ function passiveLabel(pas) {
 }
 
 function skillLine(label, name, desc, cls) {
-  const div = document.createElement('div');
-  div.className = `cd-skill ${cls}`;
-  const b = document.createElement('b');
-  b.textContent = `[${label}] ${name}`;
-  const span = document.createElement('span');
-  span.textContent = ` — ${desc}`;
-  div.append(b, span);
+  const div = h('div', `cd-skill ${cls}`);
+  div.append(h('b', '', `[${label}] ${name}`), h('span', '', ` - ${desc}`));
   return div;
 }
 
-/* ═══════════════ 게임 설명 모달 ═══════════════ */
+/* ═══════════════ 도움말 ═══════════════ */
 
-export function renderHelp(characters, cards) {
+export function renderHelp(app) {
+  const { characters, cards } = app;
+  const evBox = $('#help-events');
+  evBox.replaceChildren();
+  for (const ev of Object.values(eventsOf(app))) {
+    const d = h('div', 'help-char help-event');
+    d.append(h('h4', '', ev.name), h('p', '', ev.text));
+    evBox.append(d);
+  }
   const wrap = $('#help-chars');
   wrap.replaceChildren();
-  for (const char of Object.values(characters)) {
-    const div = document.createElement('div');
-    div.className = 'help-char';
-    const h = document.createElement('h4');
-    h.textContent = char.name;
-    const pos = document.createElement('div');
-    pos.className = 'hc-pos';
-    pos.textContent = char.position;
-    div.append(h, pos);
+  for (const char of Object.values(characters || {})) {
+    const div = h('div', 'help-char');
+    div.append(h('h4', '', char.name), h('div', 'hc-pos', char.position));
     for (const pas of char.passives) {
-      const p = document.createElement('p');
-      const b = document.createElement('b');
-      b.textContent = `[${passiveLabel(pas)}] ${pas.name}`;
-      p.append(b, document.createTextNode(` — ${pas.desc}`));
+      const p = h('p');
+      p.append(h('b', '', `[${passiveLabel(pas)}] ${pas.name}`), document.createTextNode(` - ${pas.desc}`));
       div.append(p);
     }
     wrap.append(div);
   }
-
   const list = $('#help-cards');
-  if (!list || !cards) return;
   list.replaceChildren();
-  for (const [type, label] of [['weapon', '무기'], ['armor', '방어구'], ['item', '아이템']]) {
-    const div = document.createElement('div');
-    div.className = `help-char help-cardtype ${type}`;
-    const h = document.createElement('h4');
-    h.textContent = label;
-    div.append(h);
+  if (!cards) return;
+  for (const [type, label] of [['weapon', '무기'], ['armor', '방어구 / 받아치기'], ['item', '아이템']]) {
+    const div = h('div', `help-char help-cardtype ${type}`);
+    div.append(h('h4', '', label));
     for (const c of Object.values(cards).filter((x) => x.type === type)) {
-      const p = document.createElement('p');
-      const b = document.createElement('b');
-      b.textContent = `${c.name} ×${c.count}`;
-      p.append(b, document.createTextNode(` — ${c.desc}`));
+      const p = h('p');
+      p.append(h('b', '', `${c.name} x${c.count}`), document.createTextNode(` - ${c.desc}`));
       div.append(p);
     }
     list.append(div);
   }
 }
 
-/* ═══════════════ 전투 화면 ═══════════════ */
+/* ═══════════════ 보드 (app.shown 기준) ═══════════════ */
 
-const STATUS_META = {
-  blind: { label: '실명', cls: 'blind', title: '명중률 50% (다음 턴까지)' },
-  hacked: { label: '해킹', cls: 'hacked', title: '공격 명중률 60%' },
-  exhaust: { label: '수면', cls: 'exhaust', title: '다음 턴을 쉰다' },
-  dot: { label: '독', cls: 'dot', title: '매 턴 2 피해' },
-};
+const panelMap = new Map(); // playerId -> .pp
 
-export function renderBattle(app) {
-  const { state, myId, characters } = app;
-  if (!state) return;
+export function panelEl(app, id) {
+  if (id === app.myId) return $('#my-panel');
+  return panelMap.get(id) || null;
+}
+
+/** 배지(착지 숫자 기준점) */
+export function badgeEl(app, id) {
+  const p = panelEl(app, id);
+  return p?.querySelector('.ibadge') || p;
+}
+
+export function resetBoard() {
+  panelMap.clear();
+  $('#opponents').replaceChildren();
+  $('#my-panel').replaceChildren();
+  $('#turn-ribbon').replaceChildren();
+}
+
+/** 사람 사이 거리: current 부터 order 를 돌며 나까지 남은 생존자 수 */
+function untilMe(s, myId) {
+  const order = s.order;
+  const ci = order.indexOf(s.currentPlayerId);
+  if (ci < 0 || s.currentPlayerId === myId) return -1;
+  let n = 0;
+  for (let k = 1; k < order.length; k++) {
+    const id = order[(ci + k) % order.length];
+    if (id === myId) return n;
+    if (s.players[id]?.alive) n++;
+  }
+  return -1;
+}
+
+export function renderBoard(app) {
+  const s = app.shown || app.state;
+  if (!s) return;
+  const screen = $('#screen-battle');
+  screen.dataset.heat = String(Math.max(0, Math.min(5, s.heat || 0)));
+  screen.classList.toggle('blackout', s.chaos?.id === 'blackout');
+  const me = s.players[app.myId];
+  screen.classList.toggle('me-blind', !!(me?.alive && hasStatus(me, 'blind')));
 
   // 헤더
-  const cur = state.currentPlayerId ? state.players[state.currentPlayerId] : null;
+  $('#round-chip').textContent = `R${s.round ?? 1}`;
+  const heat = $('#heat-chip');
+  heat.classList.toggle('hidden', !(s.heat > 0));
+  heat.textContent = (s.heatParts?.duel > 0) ? `결승 +${s.heat}` : `과열 +${s.heat || 0}`;
+  const alive = $('#alive-count');
+  alive.replaceChildren(document.createTextNode(`생존 ${s.aliveCount ?? 0}`), h('span', 'deck-n', ` · 덱 ${s.deckCount ?? 0}`));
+  $('#ff-chip').classList.toggle('hidden', !s.fastForward);
+
   const ti = $('#turn-indicator');
-  ti.replaceChildren();
-  if (state.status === 'ended') {
-    ti.textContent = '게임 종료';
-  } else if (cur) {
-    const prefix = document.createTextNode('');
-    const who = document.createElement('span');
-    who.className = 'who';
-    who.textContent = cur.id === myId ? '나의 턴!' : `${cur.nickname}의 턴`;
-    ti.append(prefix, who);
+  if (s.status === 'ended') ti.textContent = '게임 끝!';
+  else if (s.currentPlayerId === app.myId) { ti.textContent = '나의 턴!'; }
+  else if (s.currentPlayerId) {
+    const n = untilMe(s, app.myId);
+    ti.textContent = `${nick(app, s.currentPlayerId)} 차례${me?.alive && n >= 0 ? ` · 나까지 ${n}명` : ''}`;
   }
-  $('#alive-count').textContent = `생존 ${state.aliveCount} · 덱 ${state.deckCount}`;
 
-  // 상대 패널
+  renderTurnRibbon(app, s);
+  renderChaosChip(app, s);
+
+  // 상대 줄
   const opp = $('#opponents');
-  opp.replaceChildren();
-  for (const id of state.order) {
-    if (id === myId) continue;
-    opp.append(playerPanel(app, state.players[id], false));
-  }
-
-  // 내 패널
-  const myPanel = $('#my-panel');
-  myPanel.replaceChildren();
-  const me = state.players[myId];
-  if (me) {
-    myPanel.className = 'my-panel' + (state.currentPlayerId === myId ? ' current' : '');
-    const char = characters[me.charId];
-    myPanel.style.setProperty('--char-color', char.color);
-    const em = document.createElement('div');
-    em.className = 'pp-emoji';
-    em.textContent = me.alive ? char.mark : '×';
-    const info = document.createElement('div');
-    info.className = 'my-info';
-    const nameRow = document.createElement('div');
-    nameRow.className = 'my-name-row';
-    const nm = document.createElement('span');
-    nm.className = 'pp-name';
-    nm.textContent = `${me.nickname} (나)`;
-    const ch = document.createElement('span');
-    ch.className = 'pp-char';
-    ch.textContent = `${char.name} · ${char.position}`;
-    nameRow.append(nm, ch);
-    const hpWrap = document.createElement('div');
-    hpWrap.className = 'my-hp-wrap';
-    hpWrap.append(hpBar(me));
-    const statuses = statusRow(me);
-    const passives = document.createElement('div');
-    passives.className = 'my-passives';
-    for (const pas of char.passives) {
-      const b = document.createElement('b');
-      b.textContent = `[${pas.name}] `;
-      passives.append(b, document.createTextNode(shorten(pas.desc, 60) + '  '));
-    }
-    info.append(nameRow, hpWrap, statuses, passives);
-    myPanel.append(em, info);
-  }
-
-  renderHand(app);
-  renderPending(app);
-  renderLog(state.log);
-  updateTargeting(app);
-}
-
-function playerPanel(app, p, isMe) {
-  const { state, characters } = app;
-  const char = characters[p.charId];
-  const div = document.createElement('div');
-  div.className = 'pp';
-  div.dataset.playerId = p.id;
-  div.style.setProperty('--char-color', char.color);
-  if (state.currentPlayerId === p.id) div.classList.add('current');
-  if (state.pending?.targetId === p.id) div.classList.add('defending');
-  if (!p.alive) div.classList.add('dead');
-  if (!p.connected && p.alive) div.classList.add('offline');
-
-  const top = document.createElement('div');
-  top.className = 'pp-top';
-  const em = document.createElement('span');
-  em.className = 'pp-emoji';
-  em.textContent = char.mark;
-  const nameWrap = document.createElement('div');
-  nameWrap.style.minWidth = '0';
-  nameWrap.style.flex = '1';
-  const nm = document.createElement('div');
-  nm.className = 'pp-name';
-  nm.textContent = p.nickname;
-  const ch = document.createElement('div');
-  ch.className = 'pp-char';
-  ch.textContent = p.isBot ? `${char.name} · 봇` : char.name;
-  nameWrap.append(nm, ch);
-  top.append(em, nameWrap);
-  div.append(top, hpBar(p), statusRow(p));
-
-  if (!p.alive) {
-    const skull = document.createElement('div');
-    skull.className = 'pp-skull';
-    skull.textContent = '탈락';
-    div.append(skull);
-  }
-  return div;
-}
-
-function hpBar(p) {
-  const bar = document.createElement('div');
-  bar.className = 'hpbar';
-  const fill = document.createElement('div');
-  fill.className = 'hpbar-fill' + (p.hp <= p.maxHp * 0.3 ? ' low' : '');
-  fill.style.width = `${(p.hp / p.maxHp) * 100}%`;
-  const num = document.createElement('div');
-  num.className = 'hpbar-num';
-  num.textContent = `${p.hp}/${p.maxHp}`;
-  bar.append(fill, num);
-  return bar;
-}
-
-function statusRow(p) {
-  const row = document.createElement('div');
-  row.className = 'pp-statuses';
-  if (p.alive) {
-    const hc = document.createElement('span');
-    hc.className = 'status-icon hand-count';
-    hc.textContent = `패 ${p.handCount}`;
-    hc.title = '손패 장수';
-    row.append(hc);
-  }
-  for (const st of p.statuses) {
-    const meta = STATUS_META[st.type];
-    if (!meta) continue;
-    const icon = document.createElement('span');
-    icon.className = `status-icon ${meta.cls}`;
-    const turns = st.turnsLeft ?? st.remaining;
-    icon.textContent = meta.label + (turns ? ` ${turns}` : '');
-    icon.title = meta.title;
-    row.append(icon);
-  }
-  if (p.charId === 'JIPPER' && p.alive) {
-    const icon = document.createElement('span');
-    icon.className = 'status-icon passive-chip';
-    icon.textContent = '이펙트 지옥';
-    icon.title = '패시브: 무기 공격을 받을 때 30% 확률로 공격자를 실명 (다음 턴까지 명중률 50%)';
-    row.append(icon);
-  }
-  if (p.charId === 'GAMJA' && !p.vantaUsed && p.alive) {
-    const icon = document.createElement('span');
-    icon.className = 'status-icon passive-chip';
-    icon.textContent = '반타블랙';
-    icon.title = '게임당 1회, 무기 공격을 받을 때 50% 확률로 회피';
-    row.append(icon);
-  }
-  return row;
-}
-
-/* ─────────── 카드 핸드 ─────────── */
-
-const TYPE_LABEL = { weapon: '무기', armor: '방어구', item: '아이템' };
-const TYPE_COLOR = { weapon: '#ff7a7a', armor: '#5cc8ff', item: '#ffd479' };
-
-function cardStat(def) {
-  if (def.type === 'weapon') return `공격 ${def.atk}`;
-  if (def.type === 'armor') return def.evade ? '완전 회피' : `방어 ${def.def}`;
-  if (def.effect === 'heal') return `회복 ${def.amount}`;
-  if (def.effect === 'draw') return `드로우 ${def.amount}`;
-  if (def.effect === 'bomb') return `전체 ${def.amount}`;
-  return def.needsTarget ? '대상 지정' : '즉시';
-}
-
-export function renderHand(app) {
-  const { state, myId, characters, targeting, acting, cards: CARD_DEFS } = app;
-  const hand = $('#hand');
-  hand.replaceChildren();
-  const me = state?.players[myId];
-  if (!me || !CARD_DEFS) return;
-  const char = characters[me.charId];
-  const defending = state.status === 'active' && state.pending?.targetId === myId && me.alive && !acting;
-  const isMyTurn = state.status === 'active' && !state.pending && state.currentPlayerId === myId && me.alive && !acting;
-  const enemies = state.order.map((id) => state.players[id]).filter((p) => p.id !== myId && p.alive);
-
-  const cards = [];
-
-  // 기도
-  cards.push({
-    kind: 'pray', type: '행동', name: '기도', desc: '카드 2장을 받고 턴을 끝낸다.', stat: '드로우 2',
-    enabled: isMyTurn, cls: 'action', color: 'var(--primary2)',
+  const others = s.order.filter((id) => id !== app.myId);
+  opp.style.setProperty('--opp-n', String(Math.max(1, others.length)));
+  for (const id of [...panelMap.keys()]) if (!others.includes(id)) { panelMap.get(id).remove(); panelMap.delete(id); }
+  others.forEach((id, i) => {
+    let el = panelMap.get(id);
+    if (!el) { el = buildPanel(); panelMap.set(id, el); }
+    if (opp.children[i] !== el) opp.insertBefore(el, opp.children[i] || null);
+    updatePanel(app, s, el, s.players[id]);
   });
+  renderMyPanel(app, s);
+  applyTargetable(app);
+}
 
-  // 직접 쓰는 패시브
-  const abPas = char.passives.find((x) => x.ability);
-  if (abPas) {
-    const ab = abPas.ability;
-    let enabled = isMyTurn;
-    if (ab.key === 'hack') enabled = enabled && !me.hackUsedTurn && enemies.some((e) => e.id !== me.lastHackTargetId);
-    if (ab.key === 'song') enabled = enabled && me.hp < me.maxHp;
-    cards.push({
-      kind: 'ability', type: ab.free ? '패시브 · 턴 안 씀' : '패시브 · 직접 사용', name: abPas.name, desc: abPas.desc,
-      stat: ab.effectText, enabled, needsTarget: ab.needsTarget, cls: 'ability' + (ab.free ? ' free' : ''), color: char.color,
-    });
-  }
+function renderTurnRibbon(app, s) {
+  const box = $('#turn-ribbon');
+  const want = s.order.length;
+  while (box.children.length > want) box.lastChild.remove();
+  s.order.forEach((id, i) => {
+    let c = box.children[i];
+    if (!c) { c = h('span', 'rb'); box.append(c); }
+    const p = s.players[id];
+    const ch = charOf(app, p?.charId);
+    c.textContent = ch.mark || '?';
+    c.style.setProperty('--char-color', ch.color);
+    c.className = 'rb' + (id === s.currentPlayerId ? ' cur' : '') + (id === app.myId ? ' me' : '') + (p?.alive ? '' : ' dead');
+  });
+}
 
-  // 손패
-  for (const c of state.hand || []) {
-    const def = CARD_DEFS[c.id];
-    if (!def) continue;
-    let enabled = false;
-    if (defending) {
-      enabled = def.type === 'armor' && !(state.pending.pierce);
-    } else if (isMyTurn) {
-      if (def.type === 'weapon') enabled = enemies.length > 0;
-      else if (def.type === 'item') {
-        enabled = true;
-        if (def.effect === 'heal') enabled = me.hp < me.maxHp;
-        if (def.effect === 'steal') enabled = enemies.some((e) => e.handCount > 0);
-        if (def.needsTarget) enabled = enabled && enemies.length > 0;
-      }
-    }
-    const picked = defending && app.defenseSel.includes(c.uid);
-    const aiming = targeting?.cardId === c.uid;
-    cards.push({
-      kind: def.type, uid: c.uid, type: TYPE_LABEL[def.type], name: def.name, desc: def.desc,
-      stat: cardStat(def), power: def.type === 'weapon' ? def.atk : def.type === 'armor' && !def.evade ? def.def : null,
-      enabled, cls: `deck ${def.type}` + (picked || aiming ? ' selected' : ''), color: TYPE_COLOR[def.type],
-    });
-  }
-
-  // 자동 패시브 (안내용)
-  for (const pas of char.passives.filter((x) => x.auto)) {
-    const spent = me.charId === 'GAMJA' && pas.name === '반타블랙' && me.vantaUsed;
-    cards.push({
-      kind: 'passive', type: '패시브 · 자동 발동', name: pas.name, desc: pas.desc,
-      stat: `${pas.effectText} · ${pas.chanceText}`, enabled: false, cls: 'passive' + (spent ? ' used' : ''),
-      stamp: '사용 완료', color: 'var(--hp)',
-    });
-  }
-
-  for (const c of cards) {
-    const btn = document.createElement('button');
-    btn.className = `card ${c.cls}`.trim();
-    btn.dataset.kind = c.kind;
-    if (c.uid) btn.dataset.uid = c.uid;
-    if (c.needsTarget) btn.dataset.needsTarget = '1';
-    btn.title = c.desc;
-    btn.disabled = !c.enabled;
-    if (c.stamp) btn.dataset.stamp = c.stamp;
-    if (c.kind === 'ability' && targeting?.kind === 'ability') btn.classList.add('selected');
-    btn.style.setProperty('--card-color', c.color);
-    const type = document.createElement('div');
-    type.className = 'card-type';
-    type.textContent = c.type;
-    const name = document.createElement('div');
-    name.className = 'card-name';
-    name.textContent = c.name;
-    const desc = document.createElement('div');
-    desc.className = 'card-desc';
-    desc.textContent = c.desc;
-    const stats = document.createElement('div');
-    stats.className = 'card-stats';
-    const s1 = document.createElement('span');
-    s1.className = 'card-stat';
-    s1.textContent = c.stat;
-    stats.append(s1);
-    btn.append(type, name, desc, stats);
-    if (c.power != null) {
-      const pw = document.createElement('div');
-      pw.className = 'card-power';
-      pw.textContent = c.power;
-      btn.append(pw);
-    }
-    hand.append(btn);
+function renderChaosChip(app, s) {
+  const chip = $('#chaos-chip');
+  const evs = eventsOf(app);
+  const c = s.chaos || {};
+  if (c.id && evs[c.id]) {
+    chip.textContent = `혼돈: ${evs[c.id].name} · ${evs[c.id].text}`;
+    chip.className = `chaos-chip on ev-${c.id}`;
+    chip.dataset.full = `지금 혼돈: ${evs[c.id].name} - ${evs[c.id].text}`;
+  } else if (c.nextId && evs[c.nextId]) {
+    chip.textContent = `다음 라운드: ${evs[c.nextId].name}`;
+    chip.className = 'chaos-chip next';
+    chip.dataset.full = `다음 라운드(R${c.nextRound ?? '?'}): ${evs[c.nextId].name} - ${evs[c.nextId].text}`;
+  } else {
+    chip.className = 'chaos-chip hidden';
   }
 }
 
-/** 방어 대기 바: 내가 공격받으면 방어 선택, 아니면 진행 상황 표시 */
-export function renderPending(app) {
-  const { state, myId, cards: CARD_DEFS } = app;
-  const bar = $('#defense-bar');
-  const pend = state?.status === 'active' ? state.pending : null;
-  bar.classList.toggle('hidden', !pend);
-  if (!pend) return;
-  const attacker = state.players[pend.attackerId];
-  const target = state.players[pend.targetId];
-  const weapon = CARD_DEFS[pend.card];
-  const mine = pend.targetId === myId;
-  bar.classList.toggle('mine', mine);
-  const text = $('#defense-text');
-  const btns = $('#defense-btns');
-  btns.classList.toggle('hidden', !mine);
-  if (!mine) {
-    text.textContent = `${attacker.nickname} → ${target.nickname} [${weapon.name}] 공격 ${pend.atk} · ${target.nickname}이(가) 방어구를 고르는 중`;
+function buildPanel() {
+  const el = h('div', 'pp');
+  el.setAttribute('role', 'button');
+  el.tabIndex = 0;
+  const top = h('div', 'pp-row1');
+  top.append(h('span', 'pp-name'), h('span', 'pp-tag'));
+  const mid = h('div', 'pp-row2');
+  const hp = h('div', 'hpbar');
+  hp.append(h('div', 'hp-ghost'), h('div', 'hp-fill'), h('div', 'hp-num'));
+  mid.append(h('span', 'ibadge'), hp);
+  const low = h('div', 'pp-row3');
+  low.append(h('span', 'pp-hand'), h('span', 'sdots'), h('span', 'marks'));
+  el.append(top, mid, low, h('span', 'ticker-badge hidden'), h('span', 'pp-think'), h('div', 'pp-ko'), h('div', 'pp-extra'), h('span', 'pp-aim'));
+  el.querySelector('.pp-think').append(h('i'), h('i'), h('i'));
+  return el;
+}
+
+function panelClasses(app, s, p, base) {
+  const cls = [base];
+  if (s.currentPlayerId === p.id) cls.push('current');
+  if (s.status === 'active' && s.actorId === p.id && p.alive) cls.push('actor');
+  if (s.pending?.targetId === p.id) cls.push('defending');
+  if (!p.alive) cls.push('dead');
+  if (!p.connected && p.alive && !p.isBot) cls.push('offline');
+  if (p.auto) cls.push('auto');
+  if (p.alive) {
+    if (hasStatus(p, 'exhaust')) cls.push('asleep');
+    if (hasStatus(p, 'dot')) cls.push('poisoned');
+    if (hasStatus(p, 'sealed')) cls.push('sealed');
+    const t = statusOf(p, 'ticker');
+    if (t) { cls.push('has-ticker'); if ((t.turnsLeft ?? 9) <= 2) cls.push('ticker-hot'); }
+    if (p.wanted) cls.push('wanted');
+    if (s.aliveCount === 2 && s.status === 'active') cls.push('finalist');
+    if (p.hp <= p.maxHp * 0.3) cls.push('hp-low');
+  }
+  if (s.status === 'ended' && s.winnerId === p.id) cls.push('winner');
+  return cls;
+}
+
+function updatePanel(app, s, el, p) {
+  if (!p) return;
+  el.dataset.playerId = p.id;
+  const ch = charOf(app, p.charId);
+  el.style.setProperty('--char-color', ch.color);
+  const keep = ['targetable', 'shake', 'ko-anim', 'flash-red', 'scan', 'glitch', 'whiteflash', 'vanta', 'wave', 'goo', 'poked'].filter((c) => el.classList.contains(c));
+  el.className = [...panelClasses(app, s, p, 'pp'), ...keep].join(' ');
+  const name = el.querySelector('.pp-name');
+  name.textContent = p.nickname;
+  el.querySelector('.pp-tag').textContent = p.isBot ? '봇' : p.auto ? '자동' : (!p.connected ? '끊김' : '');
+  const bd = el.querySelector('.ibadge');
+  bd.textContent = ch.mark || '?';
+  setHp(el, p);
+  el.querySelector('.pp-hand').textContent = p.alive ? `패 ${p.handCount ?? 0}` : (p.place ? `${p.place}등` : '탈락');
+  // 상태 점 최대 2 + 넘침
+  const dots = el.querySelector('.sdots');
+  dots.replaceChildren();
+  const sts = p.alive ? (p.statuses || []).filter((x) => STATUS_META[x.type]) : [];
+  sts.slice(0, 2).forEach((st) => {
+    const meta = STATUS_META[st.type];
+    const d = h('span', `sdot ${meta.cls}`, meta.dot + (st.type === 'ticker' && st.turnsLeft != null ? st.turnsLeft : ''));
+    dots.append(d);
+  });
+  if (sts.length > 2) dots.append(h('span', 'sdot more', `+${sts.length - 2}`));
+  const marks = el.querySelector('.marks');
+  marks.replaceChildren();
+  if (p.alive) {
+    if (p.wanted) marks.append(h('span', 'mk mk-wanted', '현'));
+    if (p.revengeFor) marks.append(h('span', 'mk mk-rev', '복'));
+    if (p.grudgeId && p.grudgeId === app.myId) marks.append(h('span', 'mk mk-aim', '노'));
+    if (p.hauntBy) marks.append(h('span', 'mk mk-haunt', '찜'));
+  }
+  const tk = statusOf(p, 'ticker');
+  const tb = el.querySelector('.ticker-badge');
+  tb.classList.toggle('hidden', !(p.alive && tk));
+  tb.textContent = tk ? String(tk.turnsLeft ?? '') : '';
+  const ko = el.querySelector('.pp-ko');
+  ko.textContent = p.alive ? '' : '탈락';
+  const extra = el.querySelector('.pp-extra');
+  let extraText = '';
+  if (!p.alive) {
+    if ((s.wills || []).some((w) => w.fromId === p.id)) extraText = '유언장 쓰는 중...';
+    else if (p.ghost?.pick) extraText = `픽: ${nick(app, p.ghost.pick, 5)}`;
+  }
+  extra.textContent = extraText;
+  extra.classList.toggle('hidden', !extraText);
+  el.setAttribute('aria-label', `${p.nickname} HP ${p.hp}/${p.maxHp}`);
+}
+
+/** HP 바: 채움 80ms 즉시, 잔상 220ms 머문 뒤 450ms 감소, 숫자 300ms 카운트 */
+function setHp(el, p) {
+  const fill = el.querySelector('.hp-fill');
+  const ghost = el.querySelector('.hp-ghost');
+  const num = el.querySelector('.hp-num');
+  const maxHp = p.maxHp || 30;
+  const hp = Math.max(0, p.alive ? p.hp : 0);
+  const pct = `${Math.max(0, Math.min(100, (hp / maxHp) * 100))}%`;
+  const prev = el._hp;
+  el._hp = hp;
+  fill.classList.toggle('low', hp <= maxHp * 0.3);
+  if (prev == null || prev === hp) {
+    fill.style.width = pct; ghost.style.width = pct;
+    num.textContent = `${hp}/${maxHp}`;
     return;
   }
-  const picked = app.defenseSel.map((u) => CARD_DEFS[(state.hand.find((c) => c.uid === u) || {}).id]).filter(Boolean);
-  const evade = picked.some((d) => d.evade);
-  const defSum = picked.reduce((s, d) => s + (d.def || 0), 0);
-  const dmg = evade ? 0 : Math.max(0, pend.atk - defSum);
-  text.textContent = `${attacker.nickname}의 [${weapon.name}] 공격 ${pend.atk}! 막을 방어구를 고르세요` +
-    (picked.length ? ` — 방어 ${evade ? '완전 회피' : defSum}, 받을 피해 ${dmg}` : '');
-  $('#btn-defend').disabled = picked.length === 0 || !!app.acting;
-  $('#btn-take-hit').disabled = !!app.acting;
+  if (hp < prev) {
+    fill.style.transition = 'width .08s linear';
+    ghost.style.transition = 'width .45s ease .22s';
+    fill.style.width = pct; ghost.style.width = pct;
+  } else {
+    ghost.style.transition = 'none';
+    ghost.style.width = pct;
+    fill.style.transition = 'width .35s ease-out';
+    fill.style.width = pct;
+    el.classList.remove('hp-sparkle'); void el.offsetWidth; el.classList.add('hp-sparkle');
+  }
+  const t0 = performance.now();
+  cancelAnimationFrame(el._hpRaf);
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / 300);
+    num.textContent = `${Math.round(prev + (hp - prev) * k)}/${maxHp}`;
+    if (k < 1) el._hpRaf = requestAnimationFrame(step);
+  };
+  el._hpRaf = requestAnimationFrame(step);
 }
 
-export function updateTargeting(app) {
-  const { state, myId, targeting } = app;
-  $('#targeting-banner').classList.toggle('hidden', !targeting);
-  const me = state?.players[myId];
-  const def = targeting?.cardId ? app.cards[(state.hand || []).find((c) => c.uid === targeting.cardId)?.id] : null;
-  const panels = document.querySelectorAll('#opponents .pp');
-  for (const panel of panels) {
-    const p = state?.players[panel.dataset.playerId];
-    let targetable = !!(targeting && p && p.alive);
-    if (targetable && targeting.kind === 'ability' && me?.charId === 'SETER' && p.id === me.lastHackTargetId) {
-      targetable = false; // 같은 대상 연속 해킹 불가
-    }
-    if (targetable && def?.effect === 'steal' && p.handCount === 0) targetable = false;
-    panel.classList.toggle('targetable', targetable);
+function renderMyPanel(app, s) {
+  const el = $('#my-panel');
+  const me = s.players[app.myId];
+  if (!me) { el.replaceChildren(); return; }
+  if (!el._built) {
+    el._built = true;
+    el.replaceChildren();
+    const info = h('div', 'my-info');
+    const r1 = h('div', 'my-r1');
+    r1.append(h('span', 'pp-name'), h('span', 'my-chips'), h('span', 'pas-dots'));
+    const hp = h('div', 'hpbar');
+    hp.append(h('div', 'hp-ghost'), h('div', 'hp-fill'), h('div', 'hp-num'));
+    info.append(r1, hp);
+    el.append(h('span', 'ibadge'), info, h('span', 'ticker-badge hidden'));
+  }
+  const ch = charOf(app, me.charId);
+  el.style.setProperty('--char-color', ch.color);
+  const keep = ['shake', 'glow', 'nudge', 'flash-red', 'scan', 'whiteflash', 'wave', 'goo', 'poked', 'hp-sparkle'].filter((c) => el.classList.contains(c));
+  el.className = [...panelClasses(app, s, me, 'my-panel'), ...keep].join(' ');
+  el.dataset.playerId = me.id;
+  el.querySelector('.ibadge').textContent = me.alive ? (ch.mark || '?') : 'X';
+  el.querySelector('.pp-name').textContent = me.nickname;
+  setHp(el, me);
+  const chips = el.querySelector('.my-chips');
+  chips.replaceChildren();
+  if (me.alive && me.hp <= 5) chips.append(h('span', 'mchip danger', '빈사'));
+  if (!me.alive) chips.append(h('span', 'mchip ghost', me.place ? `${me.place}등 · 유령` : '유령'));
+  for (const st of me.alive ? me.statuses || [] : []) {
+    const meta = STATUS_META[st.type];
+    if (!meta) continue;
+    const n = statusCount(st);
+    chips.append(h('span', `mchip ${meta.cls}`, `${meta.label}${n != null ? ` ${n}` : ''}`));
+  }
+  if (me.alive && me.sauce) chips.append(h('span', 'mchip sauce', '핫소스 장전'));
+  if (me.alive && me.wanted) chips.append(h('span', 'mchip wanted', '현상범'));
+  if (me.auto) chips.append(h('span', 'mchip auto', '자동'));
+  const pd = el.querySelector('.pas-dots');
+  pd.replaceChildren();
+  for (const pas of ch.passives || []) {
+    const b = h('button', 'pas-dot', pas.name.slice(0, 1));
+    b.type = 'button';
+    b.dataset.info = 'me';
+    b.setAttribute('aria-label', `패시브 ${pas.name}`);
+    pd.append(b);
+  }
+  const tk = statusOf(me, 'ticker');
+  const tb = el.querySelector('.ticker-badge');
+  tb.classList.toggle('hidden', !(me.alive && tk));
+  tb.textContent = tk ? String(tk.turnsLeft ?? '') : '';
+}
+
+/** 대상 펄스는 입력 상태(app.state) 기준 */
+export function applyTargetable(app) {
+  const ids = new Set(targetsFor(app, app.sel));
+  const s = app.state;
+  for (const [id, el] of panelMap) {
+    const on = ids.has(id);
+    el.classList.toggle('targetable', on);
+    const showRev = on && app.sel?.kind === 'attack' && s?.players?.[id]?.revengeFor;
+    el.classList.toggle('rev-target', !!showRev);
   }
 }
 
-/* ─────────── 전투 로그 ─────────── */
+/* ═══════════════ 입력 (app.state 기준) ═══════════════ */
+
+function show(id, on) { $(id).classList.toggle('hidden', !on); }
+
+export function renderInput(app) {
+  const s = app.state;
+  if (!s) return;
+  const x = ctxOf(app);
+  const screen = $('#screen-battle');
+  screen.classList.toggle('ghost-mode', !!(x.me && !x.alive));
+  screen.classList.toggle('my-turn', x.myTurn);
+  screen.classList.toggle('my-defense', x.defending);
+
+  if (x.me && !x.alive && x.active) {
+    $('#hand').classList.add('hidden');
+    show('#ghost-panel', true);
+    renderGhostPanel(app);
+  } else {
+    $('#hand').classList.remove('hidden');
+    show('#ghost-panel', false);
+    renderRack(app);
+  }
+  renderAbility(app, x);
+  renderPrompt(app, x);
+  renderFocus(app);
+  applyTargetable(app);
+  renderPoke(app);
+}
+
+function renderAbility(app, x) {
+  const btn = $('#btn-ability');
+  const ab = x.alive ? abilityInfo(app) : null;
+  if (!ab) { btn.classList.add('hidden'); return; }
+  btn.classList.remove('hidden');
+  btn.textContent = ab.label;
+  btn.classList.toggle('ready', ab.enabled && !x.acting);
+  btn.classList.toggle('off', !ab.enabled || x.acting);
+  btn.classList.toggle('sel', app.sel?.kind === 'ability' || (app.sel?.kind === 'card' && app.sel.uid === 'song'));
+  btn.classList.toggle('closed', x.chaosId === 'closed' && ab.key === 'song');
+  btn.setAttribute('aria-disabled', String(!ab.enabled));
+}
+
+function setBtns(map) {
+  for (const id of ['#btn-swing', '#btn-confirm-card', '#btn-suggest', '#btn-defend', '#btn-take-hit', '#btn-bounce', '#btn-wake', '#btn-cancel-target']) {
+    const v = map[id];
+    const b = $(id);
+    b.classList.toggle('hidden', !v);
+    if (v && typeof v === 'object') {
+      if (v.text != null) b.textContent = v.text;
+      b.disabled = !!v.disabled;
+      b.classList.toggle('on', !!v.on);
+    } else if (v) b.disabled = false;
+  }
+}
+
+function weaponName(app, id) { return app.cards?.[id]?.name || id || '무기'; }
+
+function renderPrompt(app, x) {
+  const s = x.s;
+  const pt = $('#prompt-text');
+  const ps = $('#prompt-sub');
+  const box = $('#stage-prompt');
+  const sel = app.sel;
+  let text = ''; let sub = ''; let cls = '';
+  const btns = {};
+  const flash = app.promptFlash && app.promptFlash.until > Date.now() ? app.promptFlash : null;
+
+  if (s.status === 'ended') {
+    text = '게임 끝!';
+  } else if (!x.me) {
+    text = '관전 중';
+  } else if (x.ghost) {
+    if (sel?.kind === 'haunt') {
+      text = '찜할 사람을 누르세요';
+      sub = '그 사람 턴 시작에 딱밤 55% / 떡고물 45%';
+      btns['#btn-cancel-target'] = true;
+    } else {
+      text = othersText(app, s);
+      sub = '유령 모드 · 아래에서 참견해요';
+    }
+  } else if (x.auto) {
+    text = '자동 조종 중';
+    sub = '봇이 대신 두고 있어요';
+    btns['#btn-wake'] = true;
+  } else if (x.defending) {
+    const pend = x.pend;
+    const atkName = `[${weaponName(app, pend.card)}${(pend.count || 1) > 1 ? ` x${pend.count}` : ''}]`;
+    if (sel?.kind === 'redirect') {
+      const targets = pend.redirectTargets || [];
+      if (targets.length) { text = '떠넘길 사람을 누르세요'; sub = `${atkName} ${pend.atk} 그대로 넘어가요`; }
+      else { text = '되돌려 보내기!'; sub = '남은 사람이 없어서 공격자에게 돌아가요'; btns['#btn-bounce'] = true; }
+      btns['#btn-cancel-target'] = true;
+    } else {
+      text = `${nick(app, pend.attackerId)}의 ${atkName} ${pend.atk}!`;
+      const picked = (sel?.kind === 'defend' ? sel.cardIds : []).map((u) => app.cards[s.hand.find((c) => c.uid === u)?.id]).filter(Boolean);
+      const evade = picked.some((d) => d.evade);
+      const defSum = picked.reduce((a, d) => a + (d.def || 0), 0);
+      const dmg = evade ? 0 : Math.max(0, pend.atk - defSum);
+      const drag = picked.some((d) => d.counter || d.id === 'drag');
+      if (!picked.length) {
+        sub = pend.pierce ? '관통! 막을 수 없어요' : '방어구를 골라 [막기]';
+        if (pend.lethal) { sub = '못 막으면 탈락!'; cls = 'lethal'; }
+      } else if (evade) {
+        sub = '구르기로 피해 보자!';
+      } else if (dmg === 0) {
+        const perfect = x.rules.perfect && defSum === pend.atk && picked.some((d) => (d.def || 0) > 0);
+        sub = perfect ? `딱 맞음! 칼방어 -> 반격 ${app.meta?.constants?.PERFECT_DMG ?? 2}` : '완전 방어';
+        if (perfect) cls = 'perfect';
+      } else {
+        sub = drag ? `받을 피해 ${dmg} · 공격자도 ${dmg}` : `${pend.atk} - ${defSum} = ${dmg} 피해`;
+        if (pend.lethal && dmg >= (x.me.hp || 0)) { sub += ' · 못 막으면 탈락!'; cls = 'lethal'; }
+      }
+      if (pend.lethal && !picked.length) cls = 'lethal';
+      btns['#btn-suggest'] = { text: '추천', disabled: x.acting };
+      btns['#btn-defend'] = { text: '막기', disabled: x.acting || !picked.length };
+      btns['#btn-take-hit'] = { text: '그냥 맞기', disabled: x.acting };
+    }
+  } else if (x.myTurn) {
+    if (sel?.kind === 'attack') {
+      const first = s.hand.find((c) => c.uid === sel.cardIds[0]);
+      const id = first?.id;
+      const n = sel.cardIds.length;
+      const a = s.me?.atk?.[id];
+      const def = app.cards[id];
+      const plain = a?.plain?.[n - 1] ?? (def?.atk || 0) * n;
+      const swingVal = a?.swing?.[n - 1] ?? null;
+      const canSwing = !!x.rules.swing && n < 3 && !x.me.sauce && swingVal != null;
+      if (sel.swing && canSwing) {
+        text = `풀스윙! 공격 ${swingVal} · 명중 ${a?.swingChance ?? Math.floor((a?.hitChance ?? 100) / 2)}% · 빗나가면 내가 -${app.meta?.constants?.SWING?.whiff ?? 2}`;
+        sub = modsText(a?.mods?.[n - 1] && { ...a.mods[n - 1], mult: 2, multBy: 'swing' }, x.chaosId);
+        cls = 'swing';
+      } else {
+        text = n > 1 ? `${def?.name} x${n} · 공격 ${plain} - 누구에게?` : `${def?.name} ${plain} - 누구에게?`;
+        const m = modsText(a?.mods?.[n - 1], x.chaosId);
+        const hit = a?.hitChance ?? 100;
+        sub = [m && m !== String(plain) ? m : '', hit < 100 ? `명중 ${hit}%` : ''].filter(Boolean).join(' · ');
+      }
+      if (x.enemies.some((e) => e.revengeFor)) sub = [sub, '복수 대상엔 +2'].filter(Boolean).join(' · ');
+      if (canSwing) btns['#btn-swing'] = { text: sel.swing ? '풀스윙 ON' : '풀스윙', on: sel.swing, disabled: x.acting };
+      btns['#btn-cancel-target'] = true;
+    } else if (sel?.kind === 'use' || sel?.kind === 'ability') {
+      const name = sel.kind === 'ability' ? '해킹' : app.cards[s.hand.find((c) => c.uid === sel.uid)?.id]?.name;
+      text = `${name} - 누구에게?`;
+      btns['#btn-cancel-target'] = true;
+    } else if (sel?.kind === 'card') {
+      const fin = focusInfo(app, sel.uid);
+      if (fin?.enabled) {
+        text = fin.name;
+        sub = fin.desc;
+        btns['#btn-confirm-card'] = { text: sel.uid === 'pray' ? '기도하기' : sel.uid === 'song' ? '노래하기' : '쓰기', disabled: x.acting };
+        btns['#btn-cancel-target'] = true;
+      } else {
+        text = x.itemLocked ? '아이템 끝! 이제 무기 아니면 기도' : '내 차례! 아이템 1장 쓰고, 무기로 한 방';
+        sub = fin?.reason || '';
+      }
+    } else {
+      const hasWeapon = s.hand.some((c) => app.cards[c.id]?.type === 'weapon');
+      if (x.rules.itemFree) text = x.itemLocked ? '아이템 끝! 이제 무기 아니면 기도' : '내 차례! 아이템 1장 쓰고, 무기로 한 방';
+      else text = '내 차례! 무기, 아이템, 기도 중 하나';
+      sub = hasWeapon ? '' : '무기가 없으면 [기도]로 카드 2장!';
+    }
+  } else if (x.pend) {
+    text = `${josa(nick(app, x.pend.attackerId), '이/가')} ${josa(nick(app, x.pend.targetId), '을/를')} 공격! ${josa(nick(app, x.pend.targetId), '이/가')} 막는 중...`;
+  } else {
+    text = othersText(app, s);
+    if (sel?.kind === 'card') {
+      const fin = focusInfo(app, sel.uid);
+      if (fin) sub = `미리 보기: ${fin.name}`;
+    }
+  }
+  if (flash) { text = flash.text; sub = flash.sub || ''; cls = flash.cls || cls; }
+  if (pt.textContent !== text) pt.textContent = text;
+  if (ps.textContent !== sub) ps.textContent = sub;
+  box.className = `stage-prompt ${cls}`.trim();
+  setBtns(btns);
+}
+
+function othersText(app, s) {
+  if (!s.currentPlayerId) return '';
+  const n = untilMe(s, app.myId);
+  const me = s.players[app.myId];
+  const base = `${nick(app, s.currentPlayerId)} 차례`;
+  if (!me?.alive || n < 0) return base;
+  return n === 0 ? `${base} · 다음이 나!` : `${base} · 나까지 ${n}명`;
+}
+
+/** 포커스 카드 정보 (uid | 'pray' | 'song') */
+export function focusInfo(app, uid) {
+  const s = app.state;
+  if (!s) return null;
+  if (uid === 'pray') {
+    const x = ctxOf(app);
+    return { name: '기도', value: '+2장', desc: '카드 2장을 받고 턴을 끝낸다.', type: 'pray', enabled: x.myTurn && !x.auto, reason: x.myTurn ? '' : '내 차례가 아니에요' };
+  }
+  if (uid === 'song') {
+    const ab = abilityInfo(app);
+    return ab ? { name: ab.name, value: ab.label, desc: ab.desc, type: 'ability', enabled: ab.enabled, reason: ab.reason } : null;
+  }
+  const c = (s.hand || []).find((x) => x.uid === uid);
+  const def = c && app.cards[c.id];
+  if (!def) return null;
+  const tile = document.querySelector(`#hand .tile[data-key="${CSS.escape(uid)}"]`);
+  const value = tile?.querySelector('.tv')?.textContent || '';
+  const off = tile ? tile.getAttribute('aria-disabled') === 'true' : true;
+  const reason = tile?.dataset.reason || '';
+  return { name: def.name, value, desc: def.desc, type: def.type, enabled: !off, reason };
+}
+
+/** 무대 포커스 카드 / 정보 카드 */
+export function renderFocus(app) {
+  const box = $('#stage-focus');
+  const now = Date.now();
+  const info = app.info && app.info.until > now ? app.info : null;
+  const sel = app.sel;
+  let uid = null;
+  if (app.focus && app.focus.until > now) uid = app.focus.uid;
+  else if (sel?.kind === 'card') uid = sel.uid;
+  else if (sel?.kind === 'use') uid = sel.uid;
+  else if (sel?.kind === 'attack') uid = sel.cardIds[0];
+  box.replaceChildren();
+  if (info) {
+    box.className = 'stage-focus info-card';
+    buildInfoCard(app, box, info.playerId);
+    return;
+  }
+  const fin = uid ? focusInfo(app, uid) : null;
+  if (!fin) { box.className = 'stage-focus hidden'; return; }
+  box.className = `stage-focus card-focus f-${fin.type}`;
+  const big = h('div', 'fc-val', fin.value);
+  const body = h('div', 'fc-body');
+  body.append(h('div', 'fc-name', fin.name), h('div', 'fc-desc', fin.desc));
+  if (!fin.enabled && fin.reason) body.append(h('div', 'fc-reason', fin.reason));
+  box.append(big, body);
+}
+
+function buildInfoCard(app, box, playerId) {
+  const s = app.state;
+  const p = s?.players?.[playerId];
+  if (!p) return;
+  const ch = charOf(app, p.charId);
+  const head = h('div', 'ic-head');
+  head.append(badge(app, p), h('b', '', p.nickname), h('span', 'ic-char', `${ch.name} · HP ${p.hp}/${p.maxHp}`));
+  box.append(head);
+  for (const pas of ch.passives || []) {
+    const line = h('div', 'ic-line');
+    line.append(h('b', '', `[${pas.name}] `), document.createTextNode(pas.desc));
+    box.append(line);
+  }
+  for (const st of p.statuses || []) {
+    const meta = STATUS_META[st.type];
+    if (meta) box.append(h('div', 'ic-line st', statusSentence(meta, st)));
+  }
+  const extra = [];
+  if (p.wanted) extra.push('현상범: 때리면 카드 1장 보너스');
+  if (p.revengeFor) extra.push('내 원한 대상: 때리면 +2');
+  if (p.grudgeId) extra.push(`원한: ${nick(app, p.grudgeId)}`);
+  if (p.hauntBy) extra.push(`${nick(app, p.hauntBy)}의 찜`);
+  if (p.ghost?.pick) extra.push(`우승 픽: ${nick(app, p.ghost.pick)}`);
+  if (!p.alive && p.killerId) extra.push(`막타: ${nick(app, p.killerId)}`);
+  if (extra.length) box.append(h('div', 'ic-line ic-extra', extra.join(' · ')));
+}
+
+/* ═══════════════ 유령 패널 ═══════════════ */
+
+export function renderGhostPanel(app) {
+  const box = $('#ghost-panel');
+  const x = ctxOf(app);
+  const s = x.s;
+  const me = x.me;
+  box.replaceChildren();
+  const will = x.myWill;
+  if (will) {
+    box.className = 'ghost-panel will';
+    box.append(h('div', 'gp-title', `유언장 - 남은 손패 ${will.count}장을 누구에게?`));
+    const bar = h('div', 'gp-time');
+    const fill = h('i');
+    bar.append(fill);
+    box.append(bar);
+    const left = Math.max(0, will.deadline - (Date.now() + (app.clockOffset || 0)));
+    const total = app.meta?.constants?.WILL_MS || 12000;
+    fill.style.width = `${(left / total) * 100}%`;
+    requestAnimationFrame(() => { fill.style.transition = `width ${left}ms linear`; fill.style.width = '0%'; });
+    const list = h('div', 'gp-heirs');
+    const ids = s.order.filter((id) => id !== app.myId && (s.players[id]?.alive || id === me.killerId));
+    for (const id of ids) {
+      const p = s.players[id];
+      const ok = will.eligibleIds.includes(id) && p.alive;
+      const b = h('button', 'gp-heir');
+      b.type = 'button';
+      b.dataset.will = id;
+      b.disabled = !ok || x.acting;
+      b.append(badge(app, p), h('span', 'gh-name', p.nickname), h('span', 'gh-hp', id === me.killerId ? '범인' : `HP ${p.hp}`));
+      list.append(b);
+    }
+    box.append(list);
+    return;
+  }
+  box.className = 'ghost-panel';
+  const g = me.ghost;
+  const head = h('div', 'gp-head');
+  head.append(h('div', 'gp-title', '유령 모드'));
+  if (g && x.rules.ghost !== false && x.rules.ghost) head.append(h('span', `gp-charge${g.charge ? ' on' : ''}`, g.charge ? '혼 충전됨' : '혼 충전 중 - 내 자리 차례가 지나가면 충전'));
+  box.append(head);
+  if (!g) {
+    box.append(h('div', 'gp-note', '관전 중이에요. 다음 판을 기다려요!'));
+    return;
+  }
+  if (x.rules.ghost) {
+    const anyTarget = s.order.some((id) => s.players[id]?.alive && !s.players[id].hauntBy);
+    const b = h('button', `btn gp-haunt${app.sel?.kind === 'haunt' ? ' on' : ''}${g.charge ? ' charged' : ''}`, '참견하기 · 딱밤 55% / 떡고물 45%');
+    b.id = 'btn-haunt';
+    b.type = 'button';
+    b.disabled = !g.charge || !anyTarget || x.acting;
+    box.append(b);
+  }
+  const pickRow = h('div', 'gp-pick');
+  if (g.pick) {
+    pickRow.append(h('span', 'gp-picked', `픽: ${nick(app, g.pick, 8)} (변경 불가)`));
+  } else {
+    pickRow.append(h('span', 'gp-label', '우승 픽'));
+    for (const id of s.order) {
+      const p = s.players[id];
+      if (!p?.alive) continue;
+      const pb = h('button', 'gp-pickbtn');
+      pb.type = 'button';
+      pb.dataset.pick = id;
+      pb.disabled = x.acting;
+      pb.append(badge(app, p), h('span', '', ellip(p.nickname, 4)));
+      pickRow.append(pb);
+    }
+  }
+  box.append(pickRow);
+}
+
+/* ═══════════════ 재촉 / 타이머 / 도화선 ═══════════════ */
+
+export function renderPoke(app) {
+  const s = app.state;
+  const btn = $('#btn-poke');
+  if (!s || s.status !== 'active' || !s.actorId || s.actorId === app.myId) { btn.classList.add('hidden'); return; }
+  const a = s.players[s.actorId];
+  const now = Date.now() + (app.clockOffset || 0);
+  const ok = a && !a.isBot && a.connected && !a.auto && s.phaseStartedAt && now - s.phaseStartedAt >= 10000;
+  btn.classList.toggle('hidden', !ok);
+}
+
+export function remainingMs(app) {
+  const s = app.state;
+  if (!s?.turnDeadline || s.status !== 'active') return null;
+  return s.turnDeadline - (Date.now() + (app.clockOffset || 0));
+}
+
+/** 새 turnDeadline 마다 도화선 1회 설정 */
+export function updateFuse(app) {
+  const s = app.state;
+  const fuse = $('#fuse');
+  const bar = fuse.firstElementChild;
+  const key = s?.status === 'active' ? `${s.turnDeadline}` : 'none';
+  if (fuse._key === key) return;
+  fuse._key = key;
+  const rem = remainingMs(app);
+  if (rem == null) { bar.style.transition = 'none'; bar.style.width = '0%'; return; }
+  const total = s.turnTotalMs || (s.pending ? app.meta?.timers?.defenseMs || 15000 : app.meta?.timers?.turnMs || 45000);
+  bar.style.transition = 'none';
+  bar.style.width = `${Math.max(0, Math.min(100, (rem / total) * 100))}%`;
+  void bar.offsetWidth;
+  bar.style.transition = `width ${Math.max(0, rem)}ms linear`;
+  bar.style.width = '0%';
+}
+
+/** 250ms 마다: 타이머 숫자(내 결정일 때만), 도화선 색 */
+export function tickTimer(app) {
+  const el = $('#turn-timer');
+  const rem = remainingMs(app);
+  const mine = myDecision(app);
+  const fuse = $('#fuse');
+  fuse.classList.toggle('hot', rem != null && rem <= 10000);
+  if (rem == null || !mine) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    el.classList.remove('urgent');
+    return null;
+  }
+  el.classList.remove('hidden');
+  const sec = Math.max(0, Math.ceil(rem / 1000));
+  el.textContent = `${sec}초`;
+  el.classList.toggle('urgent', sec <= 10);
+  return sec;
+}
+
+/* ═══════════════ 기록 ═══════════════ */
 
 export function renderLog(log) {
   const box = $('#battle-log');
+  if (!log) return;
+  const key = `${log.length}:${log[log.length - 1]?.ts}`;
+  if (box._key === key) return;
+  box._key = key;
   box.replaceChildren();
-  for (const entry of log) {
-    const line = document.createElement('div');
-    line.className = 'log-line';
-    if (entry.text.startsWith('—')) line.classList.add('turn');
-    else if (/사망|탈락|즉사|무승부/.test(entry.text)) line.classList.add('death');
-    else if (/승리|반타블랙|이펙트 지옥|실명|해킹|막아냈다|피했다|훔쳤다|폭발|필드가 무너진다/.test(entry.text)) line.classList.add('important');
-    const ts = document.createElement('span');
-    ts.className = 'log-ts';
-    ts.textContent = formatTime(entry.ts);
-    line.append(ts, document.createTextNode(entry.text));
+  for (const entry of log.slice(-150)) {
+    const line = h('div', 'log-line');
+    const t = entry.text || '';
+    if (t.startsWith('—') || t.startsWith('-- ') || /^\s*[-=]{2}/.test(t)) line.classList.add('turn');
+    else if (/사망|탈락|무승부/.test(t)) line.classList.add('death');
+    else if (/승리|반타블랙|이펙트 지옥|실명|해킹|막아냈다|피했다|훔쳤다|폭발|무너진다|과열|혼돈|칼방어|복수|현상/.test(t)) line.classList.add('important');
+    const d = new Date(entry.ts);
+    line.append(h('span', 'log-ts', `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`), document.createTextNode(t));
     box.append(line);
   }
   box.scrollTop = box.scrollHeight;
 }
 
-function formatTime(ts) {
-  const d = new Date(ts);
-  return `[${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}]`;
-}
+/* ═══════════════ 말 트레이 ═══════════════ */
 
-/* ─────────── 연출 (이벤트 애니메이션) ─────────── */
-
-export function playEvents(app, events, soundFn, shakeEnabled) {
-  let delay = 0;
-  for (const ev of events) {
-    const step = ['damage', 'heal', 'miss', 'dodge', 'block'].includes(ev.type) ? 240 : 120;
-    setTimeout(() => animateEvent(app, ev, soundFn, shakeEnabled), delay);
-    delay += step;
-  }
-  return delay;
-}
-
-function animateEvent(app, ev, soundFn, shakeEnabled) {
-  switch (ev.type) {
-    case 'damage':
-      floatOver(app, ev.targetId, `-${ev.amount}`, 'dmg');
-      shakePanel(app, ev.targetId, shakeEnabled);
-      soundFn('hit');
-      break;
-    case 'instakill':
-      floatOver(app, ev.targetId, '즉사!', 'insta');
-      shakePanel(app, ev.targetId, shakeEnabled);
-      soundFn('death');
-      break;
-    case 'heal':
-      floatOver(app, ev.targetId, `+${ev.amount}`, 'heal');
-      soundFn('heal');
-      break;
-    case 'miss':
-      floatOver(app, ev.targetId, 'MISS', 'miss');
-      soundFn('miss');
-      break;
-    case 'dodge':
-      floatOver(app, ev.targetId, '회피!', 'dodge');
-      soundFn('dodge');
-      break;
-    case 'block':
-      floatOver(app, ev.targetId, '방어!', 'dodge');
-      soundFn('dodge');
-      break;
-    case 'attack':
-      soundFn('attack');
-      break;
-    case 'defendStart':
-      if (ev.targetId === app.myId) soundFn('myturn');
-      break;
-    case 'useItem':
-    case 'useAbility':
-      soundFn('status');
-      break;
-    case 'death':
-      soundFn('death');
-      break;
-    case 'status':
-      soundFn('status');
-      break;
-    case 'turnStart':
-      if (ev.playerId === app.myId) soundFn('myturn');
-      break;
-    default:
-      break;
+export function renderTalkTray(app) {
+  const tray = $('#talk-tray');
+  if (tray.childElementCount) return;
+  const phrases = phrasesOf(app);
+  for (let i = 0; i <= 11 && i < phrases.length; i++) {
+    const b = h('button', 'talk-opt', phrases[i]);
+    b.type = 'button';
+    b.dataset.phrase = String(i);
+    tray.append(b);
   }
 }
 
-function panelOf(app, playerId) {
-  if (playerId === app.myId) return document.querySelector('#my-panel');
-  return document.querySelector(`#opponents .pp[data-player-id="${playerId}"]`);
-}
+/* ═══════════════ 결과 카드 ═══════════════ */
 
-function floatOver(app, playerId, text, cls) {
-  const panel = panelOf(app, playerId);
-  if (!panel) return;
-  const rect = panel.getBoundingClientRect();
-  const el = document.createElement('div');
-  el.className = `float-num ${cls}`;
-  el.textContent = text;
-  el.style.left = `${rect.left + rect.width / 2 - 20 + (Math.random() * 30 - 15)}px`;
-  el.style.top = `${rect.top + rect.height / 3}px`;
-  document.body.append(el);
-  setTimeout(() => el.remove(), 1200);
-}
-
-function shakePanel(app, playerId, enabled) {
-  if (!enabled) return;
-  const panel = panelOf(app, playerId);
-  if (!panel) return;
-  panel.classList.remove('shake');
-  void panel.offsetWidth; // 애니메이션 재시작
-  panel.classList.add('shake');
-}
-
-/* ─────────── 게임 오버 ─────────── */
-
-export function showGameOver(app, soundFn) {
-  const { state, myId } = app;
-  const overlay = $('#gameover-overlay');
+export function renderResult(app, animate = false) {
+  const s = app.lastEnded || app.state;
+  if (!s) return;
   const title = $('#gameover-title');
   const sub = $('#gameover-sub');
   title.className = 'gameover-title';
-  if (state.winnerId == null) {
-    title.textContent = '무승부';
-    title.classList.add('draw');
-    sub.textContent = '모든 플레이어가 쓰러졌습니다…';
-    soundFn('lose');
-  } else if (state.winnerId === myId) {
-    title.textContent = '승리!';
-    title.classList.add('win');
-    sub.textContent = '최후의 생존자가 되었습니다!';
-    soundFn('win');
-  } else {
-    const winner = state.players[state.winnerId];
-    title.textContent = '패배';
-    title.classList.add('lose');
-    sub.textContent = `${winner ? winner.nickname : '???'}이(가) 최후의 생존자가 되었습니다.`;
-    soundFn('lose');
+  if (s.winnerId == null) { title.textContent = '전원 탈락 - 무승부'; title.classList.add('draw'); }
+  else if (s.winnerId === app.myId) { title.textContent = '승리!'; title.classList.add('win'); }
+  else { title.textContent = `${s.players[s.winnerId]?.nickname ?? '???'} 승리!`; title.classList.add('lose'); }
+  const recap = s.recap;
+  sub.textContent = recap?.summary || (s.winnerId === app.myId ? '최후의 생존자!' : '다음 판엔 내가 1등');
+
+  const box = $('#recap');
+  if (!box._for || box._for !== s || animate) {
+    box._for = s;
+    box.replaceChildren();
+    const ranking = recap?.ranking || fallbackRanking(s);
+    const rows = [];
+    for (const r of ranking) {
+      const p = s.players[r.id];
+      if (!p) continue;
+      const row = h('div', `recap-row${r.id === app.myId ? ' me' : ''}${r.place === 1 ? ' first' : ''}`);
+      row.dataset.playerId = r.id;
+      const info = h('div', 'rr-info');
+      const nameLine = h('div', 'rr-name');
+      nameLine.append(h('span', 'rr-nick', p.nickname));
+      if (r.title) nameLine.append(h('span', 'recap-title', r.title));
+      const stats = [];
+      if (r.detail) stats.push(r.detail);
+      if (r.dealt != null) stats.push(`딜 ${r.dealt}`);
+      if (r.blocked) stats.push(`막음 ${r.blocked}`);
+      if (r.kills) stats.push(`${r.kills}킬`);
+      if (r.killerId) stats.push(`막타: ${nick(app, r.killerId)}`);
+      info.append(nameLine, h('div', 'rr-stats', stats.join(' · ')));
+      row.append(h('span', 'rr-place', `${r.place ?? '-'}위`), badge(app, p), info);
+      rows.push(row);
+      box.append(row);
+    }
+    if (animate && !reducedMotion()) {
+      // 꼴찌부터 우승자 순으로 180ms 간격 등장
+      rows.slice().reverse().forEach((row, i) => {
+        row.classList.add('pre');
+        setTimeout(() => { row.classList.remove('pre'); row.classList.add('in'); app.sound?.('award'); }, 120 + i * 180);
+      });
+    }
+    const hl = $('#recap-hl');
+    hl.replaceChildren();
+    for (const x of (recap?.highlights || []).slice(0, 3)) hl.append(h('div', `hl hl-${x.kind || 'x'}`, x.text));
+    for (const pk of recap?.picks || []) {
+      if (pk.correct) hl.append(h('div', 'hl hl-pick', `족집게 유령: ${nick(app, pk.ghostId)} -> ${nick(app, pk.pickId)} 적중!`));
+    }
   }
-  overlay.classList.remove('hidden');
+  renderRematch(app);
+}
+
+function fallbackRanking(s) {
+  return s.order.map((id) => s.players[id]).filter(Boolean)
+    .map((p) => ({ id: p.id, place: p.id === s.winnerId ? 1 : p.place ?? null }))
+    .sort((a, b) => (a.place ?? 99) - (b.place ?? 99));
+}
+
+export function renderRematch(app) {
+  const room = app.room;
+  const row = $('#rematch-row');
+  row.replaceChildren();
+  const btn = $('#btn-rematch');
+  const rm = room?.rematch;
+  const voted = !!rm?.votes?.includes(app.myId);
+  btn.textContent = voted ? '취소' : '한 판 더';
+  btn.disabled = !rm;
+  if (rm && room) {
+    const people = room.players.filter((p) => p.connected || p.isBot);
+    let yes = 0;
+    for (const p of room.players) {
+      const on = p.isBot || rm.votes.includes(p.id);
+      if (on && (p.connected || p.isBot)) yes++;
+      const b = badge(app, p, on ? 'voted' : '');
+      b.title = p.nickname;
+      row.append(b);
+    }
+    row.append(h('span', 'rm-count', `한 판 더 ${yes}/${people.length}`));
+    if (rm.startAt) {
+      const left = Math.max(0, Math.ceil((rm.startAt - (Date.now() + (app.roomOffset || 0))) / 1000));
+      row.append(h('span', 'rm-start', `${left}초 뒤 시작!`));
+    }
+  } else if (room && room.status !== 'lobby') {
+    row.append(h('span', 'rm-count', '잠시만요...'));
+  }
+  const line = $('#series-line');
+  const sr = room?.series;
+  if (sr && sr.games > 0) {
+    const parts = [`오늘의 전적 · ${sr.games}판`];
+    for (const w of [...(sr.wins || [])].sort((a, b) => b.n - a.n)) {
+      const p = room.players.find((x) => x.id === w.id);
+      if (p && w.n > 0) parts.push(`${ellip(p.nickname, 6)} ${w.n}승`);
+    }
+    if (sr.streak && sr.streak.n >= 2) {
+      const p = room.players.find((x) => x.id === sr.streak.id);
+      if (p) parts.push(`${ellip(p.nickname, 6)} ${sr.streak.n}연승 중`);
+    }
+    line.textContent = parts.join(' · ');
+  } else line.textContent = '';
+}
+
+export function showResult(app) {
+  $('#gameover-overlay').classList.remove('hidden');
+  renderResult(app, true);
 }
 
 export function hideGameOver() {
   $('#gameover-overlay').classList.add('hidden');
 }
 
-/* ─────────── 턴 타이머 ─────────── */
-
-export function renderTimer(state) {
-  const el = $('#turn-timer');
-  if (!state || state.status !== 'active' || !state.turnDeadline) {
-    el.textContent = '—';
-    el.classList.remove('urgent');
-    return;
-  }
-  const remain = Math.max(0, Math.ceil((state.turnDeadline - Date.now()) / 1000));
-  el.textContent = state.pending ? `방어 ${remain}초` : `${remain}초`;
-  el.classList.toggle('urgent', remain <= 10);
+export function resultOpen() {
+  return !$('#gameover-overlay').classList.contains('hidden');
 }
 
-function shorten(text, n) {
-  return text.length > n ? text.slice(0, n - 1) + '…' : text;
-}
+export { $$ };
