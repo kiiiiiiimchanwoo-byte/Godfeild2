@@ -89,6 +89,14 @@
       대상을 선택하세요 <button id="btn-cancel-target" class="btn btn-small">취소</button>
     </div>
 
+    <div id="defense-bar" class="defense-bar hidden">
+      <div id="defense-text" class="defense-text"></div>
+      <div id="defense-btns" class="defense-btns hidden">
+        <button id="btn-defend" class="btn btn-primary btn-small">방어하기</button>
+        <button id="btn-take-hit" class="btn btn-small">그냥 맞기</button>
+      </div>
+    </div>
+
     <div id="opponents" class="opponents"></div>
 
     <div id="battle-log-wrap" class="battle-log-wrap">
@@ -115,17 +123,22 @@
       <div class="help-rules">
         <p><strong>CHAOS FIELD</strong>는 3~5인이 서로 적대하는 개인전 턴제 카드 배틀입니다.</p>
         <ul>
-          <li>모든 플레이어는 HP 30으로 시작하며, HP가 0이 되면 사망합니다.</li>
-          <li>자신의 턴에 카드 한 장(기본 공격 / 스킬 / 궁극기)을 사용하거나 턴을 넘깁니다.</li>
-          <li>궁극기는 캐릭터당 게임에서 1회만 사용할 수 있습니다.</li>
+          <li>모든 플레이어는 HP 30, 카드 6장으로 시작합니다. HP가 0이 되면 사망합니다.</li>
+          <li>모두가 같은 덱을 씁니다. 자기 턴이 시작되면 카드를 1장 뽑습니다. (손패 최대 9장)</li>
+          <li>자기 턴에는 다음 중 하나를 합니다: <b>무기</b>로 적 공격 / <b>아이템</b> 사용 / <b>기도</b> (카드 2장 받고 턴 종료).</li>
+          <li>무기로 공격받으면 손패의 <b>방어구</b>를 골라 막습니다. 여러 장을 겹쳐 쓸 수 있고, 받는 피해 = 공격력 - 방어력 합입니다.</li>
+          <li>방어 제한 시간(20초)이 지나면 방어 없이 맞습니다. 관통 무기는 방어구로 막을 수 없습니다.</li>
+          <li>캐릭터마다 고유 패시브가 있습니다. 공격기는 없고, 공격은 전부 카드로 합니다.</li>
           <li>동일한 상태이상은 중첩되지 않습니다 (지속시간 갱신).</li>
-          <li>마지막까지 살아남은 플레이어가 승리합니다.</li>
-          <li>턴 제한 시간(60초)이 지나면 자동으로 턴을 넘깁니다.</li>
+          <li>90턴이 넘으면 필드가 무너져 매 턴 시작마다 HP가 깎입니다.</li>
+          <li>마지막까지 살아남은 플레이어가 승리합니다. 턴 제한 시간(60초)이 지나면 자동으로 턴을 넘깁니다.</li>
           <li>봇전: 메인에서 "봇전"을 누르면 봇 2명과 바로 대전할 수 있고, 방장은 로비에서 봇을 추가하거나 뺄 수 있습니다.</li>
         </ul>
       </div>
-      <h3>캐릭터</h3>
+      <h3>캐릭터 패시브</h3>
       <div id="help-chars" class="help-chars"></div>
+      <h3>카드</h3>
+      <div id="help-cards" class="help-chars"></div>
       <button class="btn btn-primary modal-close">닫기</button>
     </div>
   </div>

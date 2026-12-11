@@ -15,7 +15,9 @@ const app = {
   token: localStorage.getItem('cf_token') || null,
   room: null,         // 로비 상태
   state: null,        // 게임 상태
-  targeting: null,    // {key} 대상 선택 중인 카드
+  targeting: null,    // {kind:'attack'|'use'|'ability', cardId?} 대상 선택 중인 행동
+  cards: null,        // /api/cards — 카드 정의
+  defenseSel: [],     // 방어할 때 고른 방어구 uid 목록
   acting: false,      // 행동 요청 전송 중 (중복 방지)
   previewCharId: null,
   settings: {
@@ -31,9 +33,14 @@ Sound.enabled = app.settings.sound;
 /* ═══════════════ 초기화 ═══════════════ */
 
 async function init() {
-  const res = await fetch('/api/characters');
-  app.characters = await res.json();
-  UI.renderHelp(app.characters);
+  const [chars, cards] = await Promise.all([
+    fetch('/api/characters').then((r) => r.json()),
+    fetch('/api/cards').then((r) => r.json()),
+  ]);
+  app.characters = chars;
+  app.cards = cards.cards;
+  app.handMax = cards.handMax;
+  UI.renderHelp(app.characters, app.cards);
 
   $('#nickname').value = localStorage.getItem('cf_nick') || '';
   $('#setting-sound').checked = app.settings.sound;
@@ -247,45 +254,73 @@ function wireLobby() {
 
 function wireBattle() {
   $('#hand').addEventListener('click', async (e) => {
-    const card = e.target.closest('.card');
-    if (!card || card.disabled) return;
-    const key = card.dataset.key;
-    const me = app.state?.players[app.myId];
+    const el = e.target.closest('.card');
+    if (!el || el.disabled) return;
+    const state = app.state;
+    const me = state?.players[app.myId];
     if (!me) return;
-    const char = app.characters[me.charId];
-
-    const needsTarget =
-      key === 'basic' ? true
-      : key === 'skill' ? !!char.skill?.needsTarget
-      : key === 'ultimate' ? !!char.ultimate?.needsTarget
-      : false;
-
+    const kind = el.dataset.kind;
+    const uid = el.dataset.uid;
     playSound('click');
-    if (needsTarget) {
+
+    // 방어 차례: 방어구 카드 고르기/빼기
+    if (state.pending?.targetId === app.myId) {
+      if (kind !== 'armor') return;
+      app.defenseSel = app.defenseSel.includes(uid)
+        ? app.defenseSel.filter((x) => x !== uid)
+        : [...app.defenseSel, uid];
+      UI.renderHand(app);
+      UI.renderPending(app);
+      return;
+    }
+
+    const def = uid ? app.cards[state.hand.find((c) => c.uid === uid)?.id] : null;
+    let next = null;
+    if (kind === 'weapon') next = { kind: 'attack', cardId: uid };
+    else if (kind === 'item' && def?.needsTarget) next = { kind: 'use', cardId: uid };
+    else if (kind === 'ability' && el.dataset.needsTarget === '1') next = { kind: 'ability' };
+
+    if (next) {
       // 대상 선택 모드 토글
-      app.targeting = app.targeting?.key === key ? null : { key };
+      const same = app.targeting && app.targeting.kind === next.kind && app.targeting.cardId === next.cardId;
+      app.targeting = same ? null : next;
       UI.renderHand(app);
       UI.updateTargeting(app);
-    } else {
-      app.targeting = null;
-      await sendAction({ type: key === 'pass' ? 'pass' : key });
+      return;
     }
+    app.targeting = null;
+    if (kind === 'item') await sendAction({ type: 'use', cardId: uid });
+    else if (kind === 'ability') await sendAction({ type: 'ability' });
+    else if (kind === 'pray') await sendAction({ type: 'pray' });
   });
 
   $('#opponents').addEventListener('click', async (e) => {
     const panel = e.target.closest('.pp.targetable');
     if (!panel || !app.targeting) return;
     const targetId = panel.dataset.playerId;
-    const key = app.targeting.key;
+    const { kind, cardId } = app.targeting;
     app.targeting = null;
     UI.updateTargeting(app);
-    await sendAction({ type: key, targetId });
+    await sendAction(cardId ? { type: kind, cardId, targetId } : { type: kind, targetId });
   });
 
   $('#btn-cancel-target').addEventListener('click', () => {
     app.targeting = null;
     UI.renderHand(app);
     UI.updateTargeting(app);
+  });
+
+  $('#btn-defend').addEventListener('click', async () => {
+    playSound('click');
+    const cardIds = app.defenseSel;
+    app.defenseSel = [];
+    await sendAction({ type: 'defend', cardIds });
+  });
+
+  $('#btn-take-hit').addEventListener('click', async () => {
+    playSound('click');
+    app.defenseSel = [];
+    await sendAction({ type: 'defend', cardIds: [] });
   });
 
   $('#btn-back-lobby').addEventListener('click', () => {
@@ -303,9 +338,12 @@ async function sendAction(action) {
   const actionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
   const res = await net.request('game:action', { ...action, actionId });
   app.acting = false;
-  if (!res.ok) {
-    UI.toast(res.error.message);
+  if (!res.ok) UI.toast(res.error.message);
+  // 응답보다 game:update 가 먼저 와서 '행동 중'(전부 비활성)으로 그려졌을 수 있으므로 항상 다시 그린다.
+  // (해킹·에너지 드링크처럼 턴이 이어지는 행동은 다음 업데이트가 없어 손패가 잠긴 채 남는 문제 방지)
+  if (app.state) {
     UI.renderHand(app);
+    UI.renderPending(app);
   }
   // 성공 시 서버의 game:update 브로드캐스트가 화면을 갱신한다.
 }
@@ -377,8 +415,15 @@ function wireSocket() {
     if (app.screen !== 'battle' && state.status === 'active') {
       goBattle();
     }
-    // 턴이 바뀌면 대상 선택 모드 해제
-    if (prev?.currentPlayerId !== state.currentPlayerId) app.targeting = null;
+    // 턴이 바뀌거나 방어 대기가 시작/끝나면 선택 해제
+    if (prev?.currentPlayerId !== state.currentPlayerId || !!prev?.pending !== !!state.pending) {
+      app.targeting = null;
+      app.defenseSel = [];
+    }
+    // 손패에서 사라진 카드는 선택에서도 뺀다
+    const uids = new Set((state.hand || []).map((c) => c.uid));
+    if (app.targeting?.cardId && !uids.has(app.targeting.cardId)) app.targeting = null;
+    app.defenseSel = app.defenseSel.filter((u) => uids.has(u));
 
     UI.renderBattle(app);
     const animMs = UI.playEvents(app, events || [], playSound, app.settings.shake);
@@ -401,6 +446,7 @@ function goLobby() {
   UI.hideGameOver();
   app.state = null;
   app.targeting = null;
+  app.defenseSel = [];
   UI.showScreen('lobby');
   UI.renderLobby(app);
 }

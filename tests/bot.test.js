@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, applyAction, currentPlayer } from '../server/game/engine.js';
+import { createGame, applyAction, actorId } from '../server/game/engine.js';
 import { chooseBotAction } from '../server/game/bot.js';
 import { createSeededRng } from '../server/game/rng.js';
 import { CHARACTER_IDS } from '../server/game/characters.js';
@@ -20,25 +20,51 @@ test('봇 AI: 전원 봇인 게임 2,000판 — 잘못된 행동 0건, 전부 �
     const state = createGame(roster, rng, NOW);
     let guard = 0;
     while (state.status === 'active') {
-      assert.ok(++guard < 1000, '게임이 끝나지 않음');
-      const me = currentPlayer(state);
-      const action = chooseBotAction(state, me.id, rng);
-      applyAction(state, me.id, action, rng, NOW); // 봇이 규칙 위반 행동을 고르면 여기서 throw
+      assert.ok(++guard < 3000, '게임이 끝나지 않음');
+      const actor = actorId(state);
+      const action = chooseBotAction(state, actor, rng);
+      applyAction(state, actor, action, rng, NOW); // 봇이 규칙 위반 행동을 고르면 여기서 throw
     }
     assert.equal(state.status, 'ended');
   }
 });
 
-test('봇 AI: 기본 공격 막타가 가능하면 그 적을 노린다', () => {
+function fixedGame(chars) {
   const rng = createSeededRng(1);
-  const state = createGame([
-    { id: 'A', nickname: 'A', charId: 'SETER' },
-    { id: 'B', nickname: 'B', charId: 'KZM' },
-    { id: 'C', nickname: 'C', charId: 'DULI' },
-  ], { ...rng, shuffle: (a) => a.slice() }, NOW);
+  const roster = chars.map((c, i) => ({ id: 'ABC'[i], nickname: 'ABC'[i], charId: c }));
+  return createGame(roster, { ...rng, shuffle: (a) => a.slice() }, NOW);
+}
+
+test('봇 AI: 무기로 막타가 가능하면 그 적을 노린다', () => {
+  const rng = createSeededRng(1);
+  const state = fixedGame(['JIPPER', 'KZM', 'DULI']);
+  state.players.A.hand = [{ uid: 'w', id: 'sword' }];
   state.players.C.hp = 3;
+  state.players.C.hand = [];
   const action = chooseBotAction(state, 'A', rng);
-  assert.deepEqual(action, { type: 'basic', targetId: 'C' });
+  assert.deepEqual(action, { type: 'attack', cardId: 'w', targetId: 'C' });
+});
+
+test('봇 AI: 방어는 공격을 다 막는 가장 작은 방어구를 고르고, 관통이면 아무것도 안 쓴다', () => {
+  const rng = createSeededRng(1);
+  const state = fixedGame(['JIPPER', 'KZM', 'DULI']);
+  state.players.A.hand = [{ uid: 'w', id: 'keyboard' }];       // 5
+  state.players.B.hand = [
+    { uid: 'a1', id: 'lid' }, { uid: 'a2', id: 'shield' }, { uid: 'a3', id: 'cardboard' }, { uid: 'x', id: 'stick' },
+  ];
+  applyAction(state, 'A', { type: 'attack', cardId: 'w', targetId: 'B' }, rng, NOW);
+  assert.deepEqual(chooseBotAction(state, 'B', rng), { type: 'defend', cardIds: ['a2'] }); // 6 ≥ 5
+  state.pending.atk = 9;
+  assert.deepEqual(chooseBotAction(state, 'B', rng), { type: 'defend', cardIds: ['a2', 'a3'] }); // 6+3
+  state.pending.pierce = true;
+  assert.deepEqual(chooseBotAction(state, 'B', rng), { type: 'defend', cardIds: [] });
+});
+
+test('봇 AI: 무기가 없고 할 게 없으면 기도한다', () => {
+  const rng = createSeededRng(1);
+  const state = fixedGame(['JIPPER', 'KZM', 'DULI']);
+  state.players.A.hand = [{ uid: 'a', id: 'lid' }];
+  assert.deepEqual(chooseBotAction(state, 'A', rng), { type: 'pray' });
 });
 
 /* ───────────── RoomManager 봇전 ───────────── */
@@ -95,8 +121,9 @@ test('봇전 완주: 사람 1 + 봇 2, 봇 턴은 서버가 자동 진행, 종�
   mgr.startGame(room, host.id);
   for (let i = 0; i < 2000 && room.status === 'playing'; i++) {
     const g = room.game;
-    if (g.status === 'active' && currentPlayer(g).id === host.id) {
-      mgr.handleAction(room, host.id, { type: 'pass' }); // 사람은 계속 패스 → 봇끼리 결판
+    if (g.status === 'active' && actorId(g) === host.id) {
+      // 사람은 계속 패스/무방어 → 봇끼리 결판
+      mgr.handleAction(room, host.id, g.pending ? { type: 'defend', cardIds: [] } : { type: 'pass' });
     }
     await sleep(2);
   }

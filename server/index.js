@@ -16,13 +16,14 @@ import { fileURLToPath } from 'node:url';
 import { RoomManager } from './rooms.js';
 import { createSecureRng } from './game/rng.js';
 import { CHARACTERS } from './game/characters.js';
+import { CARDS, HAND_MAX } from './game/cards.js';
 import { GameError } from './game/engine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
 const TURN_TIME_MS = Number(process.env.TURN_TIME_MS) || 60_000;
 
-export function createApp({ turnTimeMs = TURN_TIME_MS } = {}) {
+export function createApp({ turnTimeMs = TURN_TIME_MS, defenseTimeMs } = {}) {
   const app = express();
   const httpServer = createServer(app);
   const io = new Server(httpServer, {
@@ -32,6 +33,7 @@ export function createApp({ turnTimeMs = TURN_TIME_MS } = {}) {
 
   app.use(express.static(path.join(__dirname, '..', 'public')));
   app.get('/api/characters', (_req, res) => res.json(CHARACTERS));
+  app.get('/api/cards', (_req, res) => res.json({ cards: CARDS, handMax: HAND_MAX }));
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
   // 같은 와이파이 친구가 접속할 주소 (로비의 '초대 링크'에서 사용)
   app.get('/api/server-info', (_req, res) => res.json({
@@ -42,9 +44,17 @@ export function createApp({ turnTimeMs = TURN_TIME_MS } = {}) {
   const manager = new RoomManager({
     rng: createSecureRng(),
     turnTimeMs,
+    ...(defenseTimeMs ? { defenseTimeMs } : {}),
     onRoomUpdate: (room) => io.to(room.code).emit('room:update', manager.roomView(room)),
-    onGameUpdate: (room, events) =>
-      io.to(room.code).emit('game:update', { state: manager.gameView(room), events }),
+    // 손패가 사람마다 달라서 소켓별로 따로 보낸다
+    onGameUpdate: (room, events) => {
+      const ids = io.sockets.adapter.rooms.get(room.code);
+      if (!ids) return;
+      for (const sid of ids) {
+        const sock = io.sockets.sockets.get(sid);
+        if (sock) sock.emit('game:update', { state: manager.gameView(room, sock.data.playerId), events });
+      }
+    },
   });
 
   io.on('connection', (socket) => {
@@ -114,7 +124,7 @@ export function createApp({ turnTimeMs = TURN_TIME_MS } = {}) {
             playerId: player.id,
             token: payload.token,
             room: manager.roomView(room),
-            game: manager.gameView(room),
+            game: manager.gameView(room, player.id),
           });
         }
         manager.onRoomUpdate(room);
@@ -156,6 +166,10 @@ export function createApp({ turnTimeMs = TURN_TIME_MS } = {}) {
         actionId: typeof payload.actionId === 'string' ? payload.actionId.slice(0, 64) : undefined,
         type: payload.type,
         targetId: typeof payload.targetId === 'string' ? payload.targetId : undefined,
+        cardId: typeof payload.cardId === 'string' ? payload.cardId.slice(0, 16) : undefined,
+        cardIds: Array.isArray(payload.cardIds)
+          ? payload.cardIds.filter((x) => typeof x === 'string').slice(0, 12).map((x) => x.slice(0, 16))
+          : undefined,
       };
       return manager.handleAction(room, socket.data.playerId, action);
     }));

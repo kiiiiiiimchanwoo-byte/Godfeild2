@@ -299,6 +299,35 @@ input:focus { border-color: var(--primary2); background: rgba(0, 0, 0, .35); box
 .card.ult { --card-color: var(--accent); background: linear-gradient(165deg, rgba(255, 111, 156, .16), rgba(255, 255, 255, .035)); }
 .card.ult .card-name { color: var(--accent); }
 .card.free { --card-color: var(--gold); }
+/* 패시브 카드: 누를 수 없지만 흐리게 처리하지 않고 점선 테두리로 구분 */
+.card.deck { background: linear-gradient(165deg, color-mix(in srgb, var(--card-color) 14%, transparent), rgba(255, 255, 255, .035)); }
+.card .card-power {
+  position: absolute; top: 8px; right: 10px; min-width: 30px; height: 30px; padding: 0 6px; border-radius: 10px;
+  display: grid; place-items: center; font-weight: 900; font-size: 1.05rem;
+  background: var(--card-color); color: #10111a; box-shadow: 0 4px 12px rgba(0, 0, 0, .35);
+}
+.card.deck .card-name { padding-right: 34px; }
+.card.action { flex-basis: 120px; }
+.card.ability.free { --card-color: var(--gold); }
+.defense-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin: 0 0 10px; padding: 10px 14px; border-radius: var(--radius-sm);
+  background: rgba(92, 200, 255, .10); border: 1px solid rgba(92, 200, 255, .35); font-weight: 700; font-size: .9rem;
+}
+.defense-bar.mine { background: rgba(255, 111, 156, .14); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 8px 24px rgba(255, 111, 156, .2); }
+.defense-btns { display: flex; gap: 8px; }
+.pp.defending { box-shadow: 0 0 0 2px #5cc8ff, 0 10px 26px rgba(92, 200, 255, .25); }
+.status-icon.hand-count { background: rgba(255, 255, 255, .08); }
+.help-cardtype.weapon h4 { color: #ff7a7a; }
+.help-cardtype.armor h4 { color: #5cc8ff; }
+.help-cardtype.item h4 { color: var(--gold); }
+.card.passive, .card.passive:disabled {
+  opacity: 1; filter: none; cursor: default;
+  border-style: dashed; --card-color: var(--hp);
+  background: linear-gradient(165deg, rgba(91, 227, 164, .10), rgba(255, 255, 255, .03));
+}
+.card.passive .card-name { color: var(--hp); }
+.status-icon.passive-chip { color: var(--hp); border-color: rgba(91, 227, 164, .4); }
 .card.used::after, .card.undef-ult::after {
   content: attr(data-stamp); position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;

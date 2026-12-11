@@ -7,7 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import {
   createGame, applyAction, publicState, drainEvents, forfeit, setConnected,
-  GameError, TURN_TIME_MS, currentPlayer,
+  GameError, TURN_TIME_MS, DEFENSE_TIME_MS, actorId,
 } from './game/engine.js';
 import { CHARACTERS, CHARACTER_IDS } from './game/characters.js';
 import { chooseBotAction } from './game/bot.js';
@@ -28,14 +28,19 @@ export class RoomManager {
    * @param {(room, events) => void} deps.onGameUpdate  게임 상태 브로드캐스트
    * @param {() => number} [deps.now]
    * @param {number} [deps.turnTimeMs]
+   * @param {number} [deps.defenseTimeMs]
    * @param {number} [deps.botDelayMs]
    */
-  constructor({ rng, onRoomUpdate, onGameUpdate, now = Date.now, turnTimeMs = TURN_TIME_MS, botDelayMs = BOT_DELAY_MS }) {
+  constructor({
+    rng, onRoomUpdate, onGameUpdate, now = Date.now,
+    turnTimeMs = TURN_TIME_MS, defenseTimeMs = DEFENSE_TIME_MS, botDelayMs = BOT_DELAY_MS,
+  }) {
     this.rng = rng;
     this.onRoomUpdate = onRoomUpdate;
     this.onGameUpdate = onGameUpdate;
     this.now = now;
     this.turnTimeMs = turnTimeMs;
+    this.defenseTimeMs = defenseTimeMs;
     this.botDelayMs = botDelayMs;
     this.rooms = new Map();   // code -> room
     this.tokens = new Map();  // token -> {code, playerId}
@@ -252,7 +257,7 @@ export class RoomManager {
     if (game.status === 'ended') {
       if (room.turnTimer) { clearTimeout(room.turnTimer); room.turnTimer = null; }
       room.deadline = null;
-      room.armedTurnCount = null;
+      room.armedPhase = null;
       this.onGameUpdate(room, drainEvents(game));
       // 게임 종료 → 방은 로비로 복귀 (재대결 가능). 최종 상태는 클라이언트가 오버레이로 유지.
       room.status = 'lobby';
@@ -267,34 +272,43 @@ export class RoomManager {
       return;
     }
 
-    // 턴이 실제로 바뀌었을 때만 타이머 재장전 — KZM 무료 행동, 타 플레이어 이탈 등
-    // 턴이 유지되는 이벤트로 턴 제한 시간이 연장되지 않도록 한다.
-    if (!skipTimerReset && room.armedTurnCount !== game.turnCount) this.#armTurnTimer(room);
+    // 행동할 사람이 실제로 바뀌었을 때만 타이머 재장전 (턴 시작, 방어 시작/끝).
+    // 에너지 드링크처럼 턴이 이어지는 행동으로 제한 시간이 늘어나지 않게 한다.
+    if (!skipTimerReset && room.armedPhase !== game.phaseSeq) this.#armTurnTimer(room);
     this.onGameUpdate(room, drainEvents(game));
     this.#maybeScheduleBot(room);
   }
 
-  /** 현재 턴이 봇이면 잠시 뒤 봇 행동을 실행 (이미 예약돼 있으면 유지) */
+  /**
+   * 지금 행동할 사람이 봇이면 잠시 뒤 봇 행동을 실행한다 (이미 예약돼 있으면 유지).
+   * 오프라인 사람이 방어할 차례인 경우에도 봇 판단으로 자동 방어해 게임이 멈추지 않게 한다.
+   */
   #maybeScheduleBot(room) {
     const game = room.game;
     if (!game || game.status !== 'active' || room.botTimer) return;
-    const cur = currentPlayer(game);
-    if (!room.players.get(cur.id)?.isBot) return;
+    const actor = actorId(game);
+    const pl = room.players.get(actor);
+    const auto = pl?.isBot || (game.pending && pl && !pl.connected);
+    if (!auto) return;
     const seq = room.botSeq = (room.botSeq || 0) + 1;
     room.botTimer = setTimeout(() => {
       room.botTimer = null;
       if (room.botSeq !== seq || !this.rooms.has(room.code)) return; // 방 삭제 등으로 무효
       const g = room.game;
       if (!g || g.status !== 'active') return;
-      if (currentPlayer(g).id !== cur.id) { this.#maybeScheduleBot(room); return; } // 그 사이 턴이 바뀜 → 현재 턴 기준으로 재예약
+      if (actorId(g) !== actor) { this.#maybeScheduleBot(room); return; } // 그 사이 차례가 바뀜
       try {
+        const fallback = g.pending ? { type: 'defend', cardIds: [] } : { type: 'pray' };
         let action;
-        try { action = chooseBotAction(g, cur.id, this.rng); } catch { action = { type: 'pass' }; }
+        try { action = chooseBotAction(g, actor, this.rng); } catch { action = fallback; }
         try {
-          applyAction(g, cur.id, action, this.rng, this.now);
+          applyAction(g, actor, action, this.rng, this.now);
         } catch (err) {
           if (!(err instanceof GameError)) throw err;
-          applyAction(g, cur.id, { type: 'pass' }, this.rng, this.now); // 잘못된 선택이면 패스
+          try { applyAction(g, actor, fallback, this.rng, this.now); } catch (e2) {
+            if (!(e2 instanceof GameError)) throw e2;
+            applyAction(g, actor, { type: 'pass' }, this.rng, this.now);
+          }
         }
         this.#afterGameChange(room);
       } catch (err) {
@@ -323,25 +337,30 @@ export class RoomManager {
     return free.length ? this.rng.pick(free) : null;
   }
 
-  /** 턴 제한 시간 초과 시 자동 패스 (SPEC 6. 턴 시간 초과 처리) */
+  /** 제한 시간 초과: 자기 턴이면 자동 패스, 방어 중이면 방어 없이 맞는다 */
   #armTurnTimer(room) {
     if (room.turnTimer) clearTimeout(room.turnTimer);
-    // 시퀀스 토큰: 늦게 발화한 구(舊) 타이머 콜백은 무효 처리 (시계 조정과 무관하게 안전)
+    // 시퀀스 토큰: 늦게 발화한 구(舊) 타이머 콜백은 무효 처리
     const seq = room.timerSeq = (room.timerSeq || 0) + 1;
-    room.armedTurnCount = room.game.turnCount;
-    room.deadline = this.now() + this.turnTimeMs;
+    const game = room.game;
+    room.armedPhase = game.phaseSeq;
+    const ms = game.pending ? this.defenseTimeMs : this.turnTimeMs;
+    room.deadline = this.now() + ms;
     room.turnTimer = setTimeout(() => {
       try {
-        if (room.timerSeq !== seq) return; // 이후 재장전된 타이머가 있음 → 이 콜백은 구식
-        const game = room.game;
-        if (!game || game.status !== 'active') return;
-        const cur = currentPlayer(game);
-        applyAction(game, cur.id, { type: 'pass', timeout: true }, this.rng, this.now);
+        if (room.timerSeq !== seq) return;
+        const g = room.game;
+        if (!g || g.status !== 'active') return;
+        const actor = actorId(g);
+        const action = g.pending
+          ? { type: 'defend', cardIds: [], timeout: true }
+          : { type: 'pass', timeout: true };
+        applyAction(g, actor, action, this.rng, this.now);
         this.#afterGameChange(room);
       } catch (err) {
         console.error('[turn-timer]', err);
       }
-    }, this.turnTimeMs);
+    }, ms);
     if (room.turnTimer.unref) room.turnTimer.unref();
   }
 
@@ -396,10 +415,10 @@ export class RoomManager {
     };
   }
 
-  /** 전투 화면용 게임 상태 */
-  gameView(room) {
+  /** 전투 화면용 게임 상태 (손패는 viewerId 본인 것만) */
+  gameView(room, viewerId = null) {
     if (!room.game) return null;
-    return publicState(room.game, room.deadline);
+    return publicState(room.game, room.deadline, viewerId);
   }
 }
 

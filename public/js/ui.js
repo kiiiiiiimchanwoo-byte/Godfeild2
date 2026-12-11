@@ -154,15 +154,18 @@ export function renderCharDetail(app, charId) {
   pos.className = 'cd-pos';
   pos.textContent = char.position;
   box.append(h, pos);
-  box.append(skillLine('기본 공격', char.basic.name, char.basic.desc, ''));
   for (const pas of char.passives) {
-    box.append(skillLine('패시브', pas.name, pas.desc, 'pas'));
+    box.append(skillLine(passiveLabel(pas), pas.name, pas.desc, 'pas'));
   }
-  if (char.ultimate) {
-    box.append(skillLine('궁극기', char.ultimate.name, char.ultimate.desc, 'ult'));
-  } else {
-    box.append(skillLine('궁극기', '미정', '향후 별도 설계 예정.', 'ult'));
-  }
+  const note = document.createElement('p');
+  note.className = 'hint';
+  note.textContent = '공격은 모든 캐릭터가 공용 덱의 무기/방어구/아이템 카드로 한다.';
+  box.append(note);
+}
+
+function passiveLabel(pas) {
+  if (!pas.ability) return '패시브';
+  return pas.ability.free ? '패시브 · 직접 사용 (턴 안 씀)' : '패시브 · 직접 사용';
 }
 
 function skillLine(label, name, desc, cls) {
@@ -178,7 +181,7 @@ function skillLine(label, name, desc, cls) {
 
 /* ═══════════════ 게임 설명 모달 ═══════════════ */
 
-export function renderHelp(characters) {
+export function renderHelp(characters, cards) {
   const wrap = $('#help-chars');
   wrap.replaceChildren();
   for (const char of Object.values(characters)) {
@@ -190,18 +193,33 @@ export function renderHelp(characters) {
     pos.className = 'hc-pos';
     pos.textContent = char.position;
     div.append(h, pos);
-    const add = (label, name, desc) => {
+    for (const pas of char.passives) {
       const p = document.createElement('p');
       const b = document.createElement('b');
-      b.textContent = `[${label}] ${name}`;
-      p.append(b, document.createTextNode(` — ${desc}`));
+      b.textContent = `[${passiveLabel(pas)}] ${pas.name}`;
+      p.append(b, document.createTextNode(` — ${pas.desc}`));
       div.append(p);
-    };
-    add('기본 공격', char.basic.name, char.basic.desc);
-    for (const pas of char.passives) add('패시브', pas.name, pas.desc);
-    if (char.ultimate) add('궁극기', char.ultimate.name, char.ultimate.desc);
-    else add('궁극기', '미정', '향후 별도 설계 예정.');
+    }
     wrap.append(div);
+  }
+
+  const list = $('#help-cards');
+  if (!list || !cards) return;
+  list.replaceChildren();
+  for (const [type, label] of [['weapon', '무기'], ['armor', '방어구'], ['item', '아이템']]) {
+    const div = document.createElement('div');
+    div.className = `help-char help-cardtype ${type}`;
+    const h = document.createElement('h4');
+    h.textContent = label;
+    div.append(h);
+    for (const c of Object.values(cards).filter((x) => x.type === type)) {
+      const p = document.createElement('p');
+      const b = document.createElement('b');
+      b.textContent = `${c.name} ×${c.count}`;
+      p.append(b, document.createTextNode(` — ${c.desc}`));
+      div.append(p);
+    }
+    list.append(div);
   }
 }
 
@@ -209,9 +227,9 @@ export function renderHelp(characters) {
 
 const STATUS_META = {
   blind: { label: '실명', cls: 'blind', title: '명중률 50% (다음 턴까지)' },
-  hacked: { label: '해킹', cls: 'hacked', title: '스킬 성공 확률 70% 제한' },
-  exhaust: { label: '탈진', cls: 'exhaust', title: '다음 턴을 쉰다' },
-  dot: { label: '감자', cls: 'dot', title: '매 턴 3 데미지' },
+  hacked: { label: '해킹', cls: 'hacked', title: '공격 명중률 60%' },
+  exhaust: { label: '수면', cls: 'exhaust', title: '다음 턴을 쉰다' },
+  dot: { label: '독', cls: 'dot', title: '매 턴 2 피해' },
 };
 
 export function renderBattle(app) {
@@ -231,7 +249,7 @@ export function renderBattle(app) {
     who.textContent = cur.id === myId ? '나의 턴!' : `${cur.nickname}의 턴`;
     ti.append(prefix, who);
   }
-  $('#alive-count').textContent = `생존 ${state.aliveCount}`;
+  $('#alive-count').textContent = `생존 ${state.aliveCount} · 덱 ${state.deckCount}`;
 
   // 상대 패널
   const opp = $('#opponents');
@@ -279,6 +297,7 @@ export function renderBattle(app) {
   }
 
   renderHand(app);
+  renderPending(app);
   renderLog(state.log);
   updateTargeting(app);
 }
@@ -291,6 +310,7 @@ function playerPanel(app, p, isMe) {
   div.dataset.playerId = p.id;
   div.style.setProperty('--char-color', char.color);
   if (state.currentPlayerId === p.id) div.classList.add('current');
+  if (state.pending?.targetId === p.id) div.classList.add('defending');
   if (!p.alive) div.classList.add('dead');
   if (!p.connected && p.alive) div.classList.add('offline');
 
@@ -337,6 +357,13 @@ function hpBar(p) {
 function statusRow(p) {
   const row = document.createElement('div');
   row.className = 'pp-statuses';
+  if (p.alive) {
+    const hc = document.createElement('span');
+    hc.className = 'status-icon hand-count';
+    hc.textContent = `패 ${p.handCount}`;
+    hc.title = '손패 장수';
+    row.append(hc);
+  }
   for (const st of p.statuses) {
     const meta = STATUS_META[st.type];
     if (!meta) continue;
@@ -347,23 +374,18 @@ function statusRow(p) {
     icon.title = meta.title;
     row.append(icon);
   }
-  if (p.ultUsed) {
+  if (p.charId === 'JIPPER' && p.alive) {
     const icon = document.createElement('span');
-    icon.className = 'status-icon ult-used';
-    icon.textContent = '궁극기 사용됨';
-    row.append(icon);
-  }
-  if (p.charId === 'KZM' && p.offering > 0) {
-    const icon = document.createElement('span');
-    icon.className = 'status-icon offering';
-    icon.textContent = `헌금 ${p.offering}`;
+    icon.className = 'status-icon passive-chip';
+    icon.textContent = '이펙트 지옥';
+    icon.title = '패시브: 무기 공격을 받을 때 30% 확률로 공격자를 실명 (다음 턴까지 명중률 50%)';
     row.append(icon);
   }
   if (p.charId === 'GAMJA' && !p.vantaUsed && p.alive) {
     const icon = document.createElement('span');
-    icon.className = 'status-icon';
+    icon.className = 'status-icon passive-chip';
     icon.textContent = '반타블랙';
-    icon.title = '게임당 1회, 공격을 받을 때 60% 확률로 회피';
+    icon.title = '게임당 1회, 무기 공격을 받을 때 50% 확률로 회피';
     row.append(icon);
   }
   return row;
@@ -371,112 +393,164 @@ function statusRow(p) {
 
 /* ─────────── 카드 핸드 ─────────── */
 
+const TYPE_LABEL = { weapon: '무기', armor: '방어구', item: '아이템' };
+const TYPE_COLOR = { weapon: '#ff7a7a', armor: '#5cc8ff', item: '#ffd479' };
+
+function cardStat(def) {
+  if (def.type === 'weapon') return `공격 ${def.atk}`;
+  if (def.type === 'armor') return def.evade ? '완전 회피' : `방어 ${def.def}`;
+  if (def.effect === 'heal') return `회복 ${def.amount}`;
+  if (def.effect === 'draw') return `드로우 ${def.amount}`;
+  if (def.effect === 'bomb') return `전체 ${def.amount}`;
+  return def.needsTarget ? '대상 지정' : '즉시';
+}
+
 export function renderHand(app) {
-  const { state, myId, characters, targeting, acting } = app;
+  const { state, myId, characters, targeting, acting, cards: CARD_DEFS } = app;
   const hand = $('#hand');
   hand.replaceChildren();
   const me = state?.players[myId];
-  if (!me) return;
+  if (!me || !CARD_DEFS) return;
   const char = characters[me.charId];
-  const isMyTurn = state.status === 'active' && state.currentPlayerId === myId && me.alive && !acting;
+  const defending = state.status === 'active' && state.pending?.targetId === myId && me.alive && !acting;
+  const isMyTurn = state.status === 'active' && !state.pending && state.currentPlayerId === myId && me.alive && !acting;
   const enemies = state.order.map((id) => state.players[id]).filter((p) => p.id !== myId && p.alive);
 
   const cards = [];
 
-  // 기본 공격
+  // 기도
   cards.push({
-    key: 'basic', type: '기본 공격', meta: char.basic,
-    enabled: isMyTurn && enemies.length > 0,
-    needsTarget: true, cls: '',
+    kind: 'pray', type: '행동', name: '기도', desc: '카드 2장을 받고 턴을 끝낸다.', stat: '드로우 2',
+    enabled: isMyTurn, cls: 'action', color: 'var(--primary2)',
   });
 
-  // 스킬
-  if (char.skill) {
+  // 직접 쓰는 패시브
+  const abPas = char.passives.find((x) => x.ability);
+  if (abPas) {
+    const ab = abPas.ability;
     let enabled = isMyTurn;
-    if (me.charId === 'SETER') {
-      enabled = enabled && enemies.some((e) => e.id !== me.lastHackTargetId);
-    } else if (me.charId === 'DULI') {
-      enabled = enabled && me.hp < me.maxHp;
-    } else if (me.charId === 'KZM') {
-      enabled = enabled && me.offering > 0 && !me.offeringHealUsed && me.hp < me.maxHp;
+    if (ab.key === 'hack') enabled = enabled && !me.hackUsedTurn && enemies.some((e) => e.id !== me.lastHackTargetId);
+    if (ab.key === 'song') enabled = enabled && me.hp < me.maxHp;
+    cards.push({
+      kind: 'ability', type: ab.free ? '패시브 · 턴 안 씀' : '패시브 · 직접 사용', name: abPas.name, desc: abPas.desc,
+      stat: ab.effectText, enabled, needsTarget: ab.needsTarget, cls: 'ability' + (ab.free ? ' free' : ''), color: char.color,
+    });
+  }
+
+  // 손패
+  for (const c of state.hand || []) {
+    const def = CARD_DEFS[c.id];
+    if (!def) continue;
+    let enabled = false;
+    if (defending) {
+      enabled = def.type === 'armor' && !(state.pending.pierce);
+    } else if (isMyTurn) {
+      if (def.type === 'weapon') enabled = enemies.length > 0;
+      else if (def.type === 'item') {
+        enabled = true;
+        if (def.effect === 'heal') enabled = me.hp < me.maxHp;
+        if (def.effect === 'steal') enabled = enemies.some((e) => e.handCount > 0);
+        if (def.needsTarget) enabled = enabled && enemies.length > 0;
+      }
     }
+    const picked = defending && app.defenseSel.includes(c.uid);
+    const aiming = targeting?.cardId === c.uid;
     cards.push({
-      key: 'skill', type: char.skill.free ? '무료 행동' : '스킬', meta: char.skill,
-      enabled, needsTarget: !!char.skill.needsTarget, cls: char.skill.free ? 'free' : '',
+      kind: def.type, uid: c.uid, type: TYPE_LABEL[def.type], name: def.name, desc: def.desc,
+      stat: cardStat(def), power: def.type === 'weapon' ? def.atk : def.type === 'armor' && !def.evade ? def.def : null,
+      enabled, cls: `deck ${def.type}` + (picked || aiming ? ' selected' : ''), color: TYPE_COLOR[def.type],
     });
   }
 
-  // 궁극기
-  if (char.ultimate) {
+  // 자동 패시브 (안내용)
+  for (const pas of char.passives.filter((x) => x.auto)) {
+    const spent = me.charId === 'GAMJA' && pas.name === '반타블랙' && me.vantaUsed;
     cards.push({
-      key: 'ultimate', type: '궁극기', meta: char.ultimate,
-      enabled: isMyTurn && !me.ultUsed && (!char.ultimate.needsTarget || enemies.length > 0),
-      needsTarget: !!char.ultimate.needsTarget,
-      cls: 'ult' + (me.ultUsed ? ' used' : ''), stamp: '사용 완료',
-    });
-  } else {
-    cards.push({
-      key: 'ult-undef', type: '궁극기', meta: { name: '???', desc: '궁극기 미정 — 향후 별도 설계 예정.', damageText: '-', chanceText: '-' },
-      enabled: false, needsTarget: false, cls: 'ult undef-ult', stamp: '미정',
+      kind: 'passive', type: '패시브 · 자동 발동', name: pas.name, desc: pas.desc,
+      stat: `${pas.effectText} · ${pas.chanceText}`, enabled: false, cls: 'passive' + (spent ? ' used' : ''),
+      stamp: '사용 완료', color: 'var(--hp)',
     });
   }
-
-  // 턴 넘기기
-  cards.push({
-    key: 'pass', type: '행동', meta: { name: '턴 넘기기', desc: '아무 행동도 하지 않고 턴을 넘긴다.', damageText: '-', chanceText: '-' },
-    enabled: isMyTurn, needsTarget: false, cls: '',
-  });
 
   for (const c of cards) {
     const btn = document.createElement('button');
     btn.className = `card ${c.cls}`.trim();
-    btn.dataset.key = c.key;
-    btn.title = c.meta.desc;
+    btn.dataset.kind = c.kind;
+    if (c.uid) btn.dataset.uid = c.uid;
+    if (c.needsTarget) btn.dataset.needsTarget = '1';
+    btn.title = c.desc;
     btn.disabled = !c.enabled;
     if (c.stamp) btn.dataset.stamp = c.stamp;
-    if (targeting?.key === c.key) btn.classList.add('selected');
-    if (c.key !== 'ult-undef') {
-      const color = app.characters[me.charId].color;
-      btn.style.setProperty('--card-color', c.cls.includes('ult') ? 'var(--accent)' : color);
-    }
+    if (c.kind === 'ability' && targeting?.kind === 'ability') btn.classList.add('selected');
+    btn.style.setProperty('--card-color', c.color);
     const type = document.createElement('div');
     type.className = 'card-type';
     type.textContent = c.type;
     const name = document.createElement('div');
     name.className = 'card-name';
-    name.textContent = c.meta.name;
+    name.textContent = c.name;
     const desc = document.createElement('div');
     desc.className = 'card-desc';
-    desc.textContent = c.meta.desc;
+    desc.textContent = c.desc;
     const stats = document.createElement('div');
     stats.className = 'card-stats';
     const s1 = document.createElement('span');
     s1.className = 'card-stat';
-    s1.textContent = `피해 ${c.meta.damageText ?? '-'}`;
-    const s2 = document.createElement('span');
-    s2.className = 'card-stat';
-    s2.textContent = `확률 ${c.meta.chanceText ?? '-'}`;
-    stats.append(s1, s2);
+    s1.textContent = c.stat;
+    stats.append(s1);
     btn.append(type, name, desc, stats);
+    if (c.power != null) {
+      const pw = document.createElement('div');
+      pw.className = 'card-power';
+      pw.textContent = c.power;
+      btn.append(pw);
+    }
     hand.append(btn);
   }
 }
 
-/** 대상 선택 모드 표시 갱신 */
+/** 방어 대기 바: 내가 공격받으면 방어 선택, 아니면 진행 상황 표시 */
+export function renderPending(app) {
+  const { state, myId, cards: CARD_DEFS } = app;
+  const bar = $('#defense-bar');
+  const pend = state?.status === 'active' ? state.pending : null;
+  bar.classList.toggle('hidden', !pend);
+  if (!pend) return;
+  const attacker = state.players[pend.attackerId];
+  const target = state.players[pend.targetId];
+  const weapon = CARD_DEFS[pend.card];
+  const mine = pend.targetId === myId;
+  bar.classList.toggle('mine', mine);
+  const text = $('#defense-text');
+  const btns = $('#defense-btns');
+  btns.classList.toggle('hidden', !mine);
+  if (!mine) {
+    text.textContent = `${attacker.nickname} → ${target.nickname} [${weapon.name}] 공격 ${pend.atk} · ${target.nickname}이(가) 방어구를 고르는 중`;
+    return;
+  }
+  const picked = app.defenseSel.map((u) => CARD_DEFS[(state.hand.find((c) => c.uid === u) || {}).id]).filter(Boolean);
+  const evade = picked.some((d) => d.evade);
+  const defSum = picked.reduce((s, d) => s + (d.def || 0), 0);
+  const dmg = evade ? 0 : Math.max(0, pend.atk - defSum);
+  text.textContent = `${attacker.nickname}의 [${weapon.name}] 공격 ${pend.atk}! 막을 방어구를 고르세요` +
+    (picked.length ? ` — 방어 ${evade ? '완전 회피' : defSum}, 받을 피해 ${dmg}` : '');
+  $('#btn-defend').disabled = picked.length === 0 || !!app.acting;
+  $('#btn-take-hit').disabled = !!app.acting;
+}
+
 export function updateTargeting(app) {
   const { state, myId, targeting } = app;
   $('#targeting-banner').classList.toggle('hidden', !targeting);
+  const me = state?.players[myId];
+  const def = targeting?.cardId ? app.cards[(state.hand || []).find((c) => c.uid === targeting.cardId)?.id] : null;
   const panels = document.querySelectorAll('#opponents .pp');
   for (const panel of panels) {
     const p = state?.players[panel.dataset.playerId];
-    let targetable = false;
-    if (targeting && p && p.alive) {
-      targetable = true;
-      if (targeting.key === 'skill' && state.players[myId]?.charId === 'SETER'
-        && p.id === state.players[myId].lastHackTargetId) {
-        targetable = false; // 동일 대상 연속 해킹 불가
-      }
+    let targetable = !!(targeting && p && p.alive);
+    if (targetable && targeting.kind === 'ability' && me?.charId === 'SETER' && p.id === me.lastHackTargetId) {
+      targetable = false; // 같은 대상 연속 해킹 불가
     }
+    if (targetable && def?.effect === 'steal' && p.handCount === 0) targetable = false;
     panel.classList.toggle('targetable', targetable);
   }
 }
@@ -491,7 +565,7 @@ export function renderLog(log) {
     line.className = 'log-line';
     if (entry.text.startsWith('—')) line.classList.add('turn');
     else if (/사망|탈락|즉사|무승부/.test(entry.text)) line.classList.add('death');
-    else if (/궁극기|승리|반타블랙|이펙트 지옥|헌금|실명/.test(entry.text)) line.classList.add('important');
+    else if (/승리|반타블랙|이펙트 지옥|실명|해킹|막아냈다|피했다|훔쳤다|폭발|필드가 무너진다/.test(entry.text)) line.classList.add('important');
     const ts = document.createElement('span');
     ts.className = 'log-ts';
     ts.textContent = formatTime(entry.ts);
@@ -511,7 +585,7 @@ function formatTime(ts) {
 export function playEvents(app, events, soundFn, shakeEnabled) {
   let delay = 0;
   for (const ev of events) {
-    const step = ['damage', 'heal', 'miss', 'dodge', 'instakill'].includes(ev.type) ? 240 : 120;
+    const step = ['damage', 'heal', 'miss', 'dodge', 'block'].includes(ev.type) ? 240 : 120;
     setTimeout(() => animateEvent(app, ev, soundFn, shakeEnabled), delay);
     delay += step;
   }
@@ -542,22 +616,25 @@ function animateEvent(app, ev, soundFn, shakeEnabled) {
       floatOver(app, ev.targetId, '회피!', 'dodge');
       soundFn('dodge');
       break;
+    case 'block':
+      floatOver(app, ev.targetId, '방어!', 'dodge');
+      soundFn('dodge');
+      break;
+    case 'attack':
+      soundFn('attack');
+      break;
+    case 'defendStart':
+      if (ev.targetId === app.myId) soundFn('myturn');
+      break;
+    case 'useItem':
+    case 'useAbility':
+      soundFn('status');
+      break;
     case 'death':
       soundFn('death');
       break;
     case 'status':
       soundFn('status');
-      break;
-    case 'ultimate': {
-      const flash = document.createElement('div');
-      flash.className = 'ult-flash';
-      document.body.append(flash);
-      setTimeout(() => flash.remove(), 750);
-      soundFn('ult');
-      break;
-    }
-    case 'useSkill':
-      soundFn('attack');
       break;
     case 'turnStart':
       if (ev.playerId === app.myId) soundFn('myturn');
@@ -636,7 +713,7 @@ export function renderTimer(state) {
     return;
   }
   const remain = Math.max(0, Math.ceil((state.turnDeadline - Date.now()) / 1000));
-  el.textContent = `${remain}초`;
+  el.textContent = state.pending ? `방어 ${remain}초` : `${remain}초`;
   el.classList.toggle('urgent', remain <= 10);
 }
 

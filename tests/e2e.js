@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { io as ioc } from 'socket.io-client';
 import { createApp } from '../server/index.js';
+import { CARDS } from '../server/game/cards.js';
 
 const CHAR_IDS = ['JIPPER', 'SETER', 'GAMJA', 'DULI', 'KZM'];
 
@@ -33,27 +34,31 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** 무작위 합법 행동 선택 (서버가 재검증하므로 클라이언트 추정만) */
 function chooseAction(state, myId) {
   const me = state.players[myId];
+  const hand = state.hand.map((c) => ({ ...c, def: CARDS[c.id] }));
+  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  if (state.pending) {
+    const armors = hand.filter((c) => c.def.type === 'armor');
+    return { type: 'defend', cardIds: armors.length && Math.random() < 0.7 ? [pick(armors).uid] : [] };
+  }
   const enemies = state.order.map((id) => state.players[id]).filter((p) => p.alive && p.id !== myId);
   if (!enemies.length) return { type: 'pass' };
-  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-  const options = [];
-  // 기본 공격 비중 높게 (게임 수렴)
-  for (let i = 0; i < 5; i++) options.push({ type: 'basic', targetId: pick(enemies).id });
-
-  if (me.charId === 'SETER') {
-    const hackable = enemies.filter((e) => e.id !== me.lastHackTargetId);
-    if (hackable.length) options.push({ type: 'skill', targetId: pick(hackable).id });
-  } else if (me.charId === 'DULI' && me.hp < me.maxHp) {
-    options.push({ type: 'skill' });
-  } else if (me.charId === 'KZM' && me.offering > 0 && !me.offeringHealUsed && me.hp < me.maxHp) {
-    options.push({ type: 'skill' }); // 무료 행동 — 이후에도 메인 행동 필요
-  }
-  if (!me.ultUsed) {
-    if (me.charId === 'SETER' || me.charId === 'GAMJA' || me.charId === 'KZM') {
-      options.push({ type: 'ultimate' });
-    } else if (me.charId === 'DULI' || me.charId === 'JIPPER') {
-      options.push({ type: 'ultimate', targetId: pick(enemies).id });
+  const options = [{ type: 'pray' }];
+  for (const c of hand) {
+    if (c.def.type === 'weapon') {
+      // 공격 비중 높게 (게임 수렴)
+      for (let i = 0; i < 4; i++) options.push({ type: 'attack', cardId: c.uid, targetId: pick(enemies).id });
+    } else if (c.def.type === 'item') {
+      if (c.def.effect === 'heal' && me.hp >= me.maxHp) continue;
+      if (c.def.effect === 'steal' && !enemies.some((e) => e.handCount > 0)) continue;
+      const targets = c.def.effect === 'steal' ? enemies.filter((e) => e.handCount > 0) : enemies;
+      options.push(c.def.needsTarget ? { type: 'use', cardId: c.uid, targetId: pick(targets).id } : { type: 'use', cardId: c.uid });
     }
+  }
+  if (me.charId === 'SETER' && !me.hackUsedTurn) {
+    const hackable = enemies.filter((e) => e.id !== me.lastHackTargetId);
+    if (hackable.length) options.push({ type: 'ability', targetId: pick(hackable).id });
+  } else if (me.charId === 'DULI' && me.hp < me.maxHp) {
+    options.push({ type: 'ability' });
   }
   return pick(options);
 }
@@ -63,7 +68,7 @@ function attachBot(socket, getPlayerId) {
   socket.on('game:update', async ({ state }) => {
     if (!state || state.status !== 'active') return;
     const myId = getPlayerId();
-    if (state.currentPlayerId !== myId) return;
+    if (state.actorId !== myId) return;
     await sleep(5 + Math.random() * 15);
     const action = chooseAction(state, myId);
     await request(socket, 'game:action', { ...action, actionId: crypto.randomUUID() });
@@ -80,6 +85,11 @@ async function setupGame(n, { autoBot = true } = {}) {
     bot.endedPromise = new Promise((resolve) => { bot.resolveEnded = resolve; });
     socket.on('game:update', ({ state }) => {
       bot.lastState = state;
+      // 손패는 본인 것만 받는다
+      if (state && bot.playerId && state.players[bot.playerId]) {
+        assert.equal(state.hand.length, state.players[bot.playerId].handCount, '내 손패 장수 불일치');
+        assert.ok(Object.values(state.players).every((p) => p.hand === undefined), '다른 사람 손패 노출');
+      }
       if (state && state.status === 'ended') bot.resolveEnded(state);
     });
     if (autoBot) attachBot(socket, () => bot.playerId);
@@ -185,22 +195,21 @@ async function scenarioDuplicateAction() {
   const state = bots[0].lastState;
   assert.ok(state, '게임 상태 미수신');
   const curBot = bots.find((b) => b.playerId === state.currentPlayerId);
-  const target = bots.find((b) => b.playerId !== curBot.playerId);
-  const targetHpBefore = state.players[target.playerId].hp;
+  const turnBefore = state.turnCount;
 
-  const action = { actionId: 'e2e-dup-1', type: 'basic', targetId: target.playerId };
+  const action = { actionId: 'e2e-dup-1', type: 'pray' };
   const r1 = await request(curBot.socket, 'game:action', action);
   assert.ok(r1.ok, `행동 실패: ${JSON.stringify(r1)}`);
   const r2 = await request(curBot.socket, 'game:action', action); // 같은 actionId 재전송
   assert.ok(r2.ok);
   assert.equal(r2.duplicate, true, '중복 행동이 감지되지 않음');
   await sleep(150);
-  const after = bots[0].lastState.players[target.playerId].hp;
-  const diff = targetHpBefore - after;
-  assert.ok(diff <= 7, `중복 행동으로 데미지 2회 적용 의심 (차이 ${diff})`);
+  const after = bots[0].lastState;
+  assert.equal(after.turnCount, turnBefore + 1, '중복 행동으로 턴이 두 번 넘어감');
+  assert.equal(after.players[curBot.playerId].handCount, state.players[curBot.playerId].handCount + 2, '기도가 두 번 적용됨');
 
   bots.forEach((b) => b.socket.disconnect());
-  console.log('  ✔ 중복 actionId 무시 (데미지 1회만 적용)');
+  console.log('  ✔ 중복 actionId 무시 (기도 1회만 적용)');
 }
 
 async function scenarioReconnect() {
@@ -223,6 +232,8 @@ async function scenarioReconnect() {
   assert.ok(resumed.game, '재접속 시 게임 상태 미제공');
   assert.equal(resumed.game.status, 'active');
   assert.equal(resumed.game.players[dropBot.playerId].connected, true);
+  assert.equal(resumed.game.hand.length, resumed.game.players[dropBot.playerId].handCount, '재접속 시 내 손패 미제공');
+  assert.ok(resumed.game.hand.length > 0);
 
   // 재접속한 소켓으로 자기 턴에 행동 가능 확인 (타임아웃까지 기다리지 않도록 패스만 반복)
   let acted = false;
@@ -230,6 +241,7 @@ async function scenarioReconnect() {
     const st = resumed.game.status === 'active' ? (await request(s, 'game:action', {
       actionId: crypto.randomUUID(), type: 'pass',
     })) : null;
+    // (방어 대기 중이면 pass 가 거부될 수 있으므로 그 경우 아래에서 다른 봇이 처리)
     if (st?.ok) { acted = true; break; }
     // 자기 턴이 아니면 다른 봇이 턴을 소진하게 pass
     const cur = bots.find((b) => b.lastState?.currentPlayerId === b.playerId);

@@ -4,10 +4,6 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BALANCE, SPEC_BASELINE } from '../server/game/characters.js';
-
-// 규칙 테스트는 명세 원본 수치 기준으로 고정 (밸런스 패치 수치와 독립)
-Object.assign(BALANCE, SPEC_BASELINE);
 import { RoomManager } from '../server/rooms.js';
 import { createSeededRng } from '../server/game/rng.js';
 
@@ -67,19 +63,24 @@ test('게임 종료 시 오프라인 유령 플레이어 정리 + 방장 승계 
   assert.equal(room.hostId, p3.id);
 });
 
+function passTo(mgr, room, pid) {
+  for (let i = 0; i < 5 && room.game.order[room.game.currentIdx] !== pid; i++) {
+    mgr.handleAction(room, room.game.order[room.game.currentIdx], { type: 'pass' });
+  }
+  assert.equal(room.game.order[room.game.currentIdx], pid);
+}
+
 test('게임 종료 시 유령(연결 끊긴 채 종료) 자동 제거 (회귀)', () => {
   const { mgr } = makeManager();
   const { room, p1, p2, p3 } = setupPlaying(mgr);
   // p3 연결 끊김 (게임 중 → 자리 유지)
   mgr.handleDisconnect(room, p3.id);
-  // p3, p2 빈사 상태에서 KZM 궁극기로 게임 종료
+  // p2, p3 빈사 상태에서 폭탄으로 게임 종료
   room.game.players[p2.id].hp = 2;
   room.game.players[p3.id].hp = 2;
-  const ids = [p1.id, p2.id, p3.id];
-  for (let i = 0; i < 5 && room.game.order[room.game.currentIdx] !== p1.id; i++) {
-    mgr.handleAction(room, room.game.order[room.game.currentIdx], { type: 'pass' });
-  }
-  mgr.handleAction(room, p1.id, { type: 'ultimate' });
+  passTo(mgr, room, p1.id);
+  room.game.players[p1.id].hand = [{ uid: 'bomb1', id: 'bomb' }];
+  mgr.handleAction(room, p1.id, { type: 'use', cardId: 'bomb1' });
   assert.equal(room.game.status, 'ended');
   // 로비 복귀 시 오프라인이던 p3 는 제거되어야 함
   assert.equal(room.status, 'lobby');
@@ -88,27 +89,57 @@ test('게임 종료 시 유령(연결 끊긴 채 종료) 자동 제거 (회귀)'
   assert.equal(room.players.has(p2.id), true);
 });
 
-test('KZM 무료 행동(헌금 회복)은 턴 타이머를 재장전하지 않음 (회귀)', () => {
+test('턴이 이어지는 행동(에너지 드링크, SETER 해킹)은 턴 타이머를 재장전하지 않음 (회귀)', () => {
   const { mgr } = makeManager();
   const { room, p1, p2, p3 } = setupPlaying(mgr);
-  // KZM 턴으로 돌리고 궁극기 → 헌금 확보
-  for (let i = 0; i < 5 && room.game.order[room.game.currentIdx] !== p1.id; i++) {
-    mgr.handleAction(room, room.game.order[room.game.currentIdx], { type: 'pass' });
-  }
-  mgr.handleAction(room, p1.id, { type: 'ultimate' }); // 전원 -3, 턴 종료
-  // 다시 KZM 턴으로
-  for (let i = 0; i < 5 && room.game.order[room.game.currentIdx] !== p1.id; i++) {
-    mgr.handleAction(room, room.game.order[room.game.currentIdx], { type: 'pass' });
-  }
+  passTo(mgr, room, p1.id);
   const deadlineBefore = room.deadline;
   const seqBefore = room.timerSeq;
-  // 무료 행동: 턴 유지 → 타이머/데드라인 불변이어야 함
-  mgr.handleAction(room, p1.id, { type: 'skill' });
+  room.game.players[p1.id].hand = [{ uid: 'e1', id: 'energy' }];
+  mgr.handleAction(room, p1.id, { type: 'use', cardId: 'e1' });
   assert.equal(room.deadline, deadlineBefore);
   assert.equal(room.timerSeq, seqBefore);
-  // 메인 행동(턴 종료) → 타이머 재장전
   mgr.handleAction(room, p1.id, { type: 'pass' });
   assert.notEqual(room.timerSeq, seqBefore);
+
+  passTo(mgr, room, p2.id); // SETER
+  const seq2 = room.timerSeq;
+  mgr.handleAction(room, p2.id, { type: 'ability', targetId: p3.id });
+  assert.equal(room.timerSeq, seq2);
+  mgr.destroyRoom(room);
+});
+
+test('방어 대기: 방어 타이머로 재장전, 시간 초과면 방어 없이 맞고 공격자 턴 종료', async () => {
+  const { mgr, advance } = makeManager({ defenseTimeMs: 5, turnTimeMs: 60_000 });
+  const { room, p1, p2 } = setupPlaying(mgr);
+  passTo(mgr, room, p1.id);
+  const g = room.game;
+  g.players[p1.id].hand = [{ uid: 'w1', id: 'sword' }];
+  g.players[p2.id].hand = [{ uid: 'a1', id: 'shield' }];
+  mgr.handleAction(room, p1.id, { type: 'attack', cardId: 'w1', targetId: p2.id });
+  assert.equal(g.pending.targetId, p2.id);
+  assert.equal(room.deadline, 1_000_000 + 5);
+  advance(5);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(g.pending, null);
+  assert.equal(g.players[p2.id].hp, 30 - 8);
+  assert.equal(g.players[p2.id].hand[0].id, 'shield');
+  assert.notEqual(g.order[g.currentIdx], p1.id);
+  mgr.destroyRoom(room);
+});
+
+test('오프라인 사람이 공격받으면 자동으로 방어한다 (게임이 멈추지 않음)', async () => {
+  const { mgr } = makeManager({ botDelayMs: 1 });
+  const { room, p1, p2 } = setupPlaying(mgr);
+  passTo(mgr, room, p1.id);
+  const g = room.game;
+  mgr.handleDisconnect(room, p2.id);
+  g.players[p1.id].hand = [{ uid: 'w1', id: 'sword' }];
+  g.players[p2.id].hand = [{ uid: 'a1', id: 'shield' }];
+  mgr.handleAction(room, p1.id, { type: 'attack', cardId: 'w1', targetId: p2.id });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(g.pending, null);
+  assert.equal(g.players[p2.id].hp, 30 - (8 - 6)); // 방패로 막음
   mgr.destroyRoom(room);
 });
 
