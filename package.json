@@ -1,0 +1,23 @@
+{
+  "name": "chaos-field",
+  "version": "0.1.0",
+  "description": "CHAOS FIELD - HTML5 web multiplayer turn-based card battle game",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test tests/engine.test.js tests/rooms.test.js tests/bot.test.js",
+    "test:e2e": "node tests/e2e.js",
+    "sim": "node tests/sim.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,9 @@
+# Render 배포 설정 (Blueprint). Render 대시보드에서 이 저장소를 연결하면 자동으로 읽힌다.
+services:
+  - type: web
+    name: chaos-field
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /healthz
