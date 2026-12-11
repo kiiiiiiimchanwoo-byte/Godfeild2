@@ -80,7 +80,7 @@ export function rackModel(app) {
   const meAtk = s?.me?.atk || null;
   const sel = app.sel;
   const tiles = [];
-  const hand = sortHand(s?.hand || [], defs, meAtk);
+  const hand = sortHand((app.deathHold && app.heldHand) || s?.hand || [], defs, meAtk);
   const selIds = new Set(sel?.cardIds || (sel?.uid ? [sel.uid] : []));
   const attackId = sel?.kind === 'attack' ? s.hand.find((c) => c.uid === sel.cardIds[0])?.id : null;
   const stackOn = x.rules.stack !== false && !!x.rules.stack;
@@ -129,7 +129,9 @@ function buildTile(key) {
   const el = h('button', 'tile');
   el.type = 'button';
   el.dataset.key = key;
-  el.append(h('b', 'tv'), h('sub', 'tplus'), h('i', 'ttag'), h('span', 'tname'), h('span', 'tdesc'), h('span', 'tchip'), h('span', 'tstamp'), h('span', 'tcorner'));
+  const row = h('span', 'tvrow');
+  row.append(h('b', 'tv'), h('sub', 'tplus'));
+  el.append(row, h('i', 'ttag'), h('span', 'tname'), h('span', 'tdesc'), h('span', 'tchip'), h('span', 'tstamp'), h('span', 'tcorner'));
   return el;
 }
 

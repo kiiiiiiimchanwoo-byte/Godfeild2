@@ -13,17 +13,40 @@ import os from 'node:os';
 import { exec } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { RoomManager } from './rooms.js';
+import { RoomManager, FIRST_ROUND_BONUS } from './rooms.js';
 import { createSecureRng } from './game/rng.js';
 import { CHARACTERS } from './game/characters.js';
-import { CARDS, HAND_MAX } from './game/cards.js';
-import { GameError } from './game/engine.js';
+import {
+  CARDS, HAND_MAX, STACK_MAX, ATK_CAP, SWING, HEAT, GRUDGE, GHOST, PERFECT_DMG, REDIRECT_MAX, TICKER_DMG, WILL_MS,
+} from './game/cards.js';
+import { GameError, eventsFor, TURN_TIME_MS as ENGINE_TURN_MS, DEFENSE_TIME_MS } from './game/engine.js';
+import { BEAT_MS } from './game/pacing.js';
+import { CHAOS_EVENTS } from './game/chaos.js';
+import { PHRASES } from './game/phrases.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
-const TURN_TIME_MS = Number(process.env.TURN_TIME_MS) || 60_000;
+const TURN_TIME_MS = Number(process.env.TURN_TIME_MS) || ENGINE_TURN_MS;
 
-export function createApp({ turnTimeMs = TURN_TIME_MS, defenseTimeMs } = {}) {
+/** /api/cards 페이로드 (FUN_SPEC 4.4) */
+export function cardsPayload({ turnTimeMs = TURN_TIME_MS, defenseTimeMs = DEFENSE_TIME_MS, firstRoundBonusMs = FIRST_ROUND_BONUS } = {}) {
+  return {
+    cards: CARDS,
+    handMax: HAND_MAX,
+    beatMs: BEAT_MS,
+    constants: { STACK_MAX, ATK_CAP, SWING, HEAT, GRUDGE, GHOST, PERFECT_DMG, REDIRECT_MAX, TICKER_DMG, WILL_MS },
+    events: CHAOS_EVENTS,
+    phrases: PHRASES,
+    timers: { turnMs: turnTimeMs, defenseMs: defenseTimeMs, firstRoundBonusMs },
+  };
+}
+
+/**
+ * @param {object} [opts] turnTimeMs, defenseTimeMs, paceFactor, botDelayMs, rematchDelayMs, willMs, firstRoundBonusMs
+ */
+export function createApp({
+  turnTimeMs = TURN_TIME_MS, defenseTimeMs, paceFactor, botDelayMs, rematchDelayMs, willMs, firstRoundBonusMs,
+} = {}) {
   const app = express();
   const httpServer = createServer(app);
   const io = new Server(httpServer, {
@@ -33,7 +56,10 @@ export function createApp({ turnTimeMs = TURN_TIME_MS, defenseTimeMs } = {}) {
 
   app.use(express.static(path.join(__dirname, '..', 'public')));
   app.get('/api/characters', (_req, res) => res.json(CHARACTERS));
-  app.get('/api/cards', (_req, res) => res.json({ cards: CARDS, handMax: HAND_MAX }));
+  const cardsInfo = cardsPayload({
+    turnTimeMs, defenseTimeMs: defenseTimeMs ?? DEFENSE_TIME_MS, firstRoundBonusMs: firstRoundBonusMs ?? FIRST_ROUND_BONUS,
+  });
+  app.get('/api/cards', (_req, res) => res.json(cardsInfo));
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
   // 같은 와이파이 친구가 접속할 주소 (로비의 '초대 링크'에서 사용)
   app.get('/api/server-info', (_req, res) => res.json({
@@ -41,18 +67,25 @@ export function createApp({ turnTimeMs = TURN_TIME_MS, defenseTimeMs } = {}) {
     lanUrls: lanAddresses().map((ip) => `http://${ip}:${httpServer.address()?.port ?? PORT}`),
   }));
 
+  const defined = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
   const manager = new RoomManager({
     rng: createSecureRng(),
     turnTimeMs,
-    ...(defenseTimeMs ? { defenseTimeMs } : {}),
+    ...defined({ defenseTimeMs, paceFactor, botDelayMs, rematchDelayMs, willMs, firstRoundBonusMs }),
     onRoomUpdate: (room) => io.to(room.code).emit('room:update', manager.roomView(room)),
+    onSay: (room, msg) => io.to(room.code).emit('room:said', msg),
     // 손패가 사람마다 달라서 소켓별로 따로 보낸다
     onGameUpdate: (room, events) => {
       const ids = io.sockets.adapter.rooms.get(room.code);
       if (!ids) return;
       for (const sid of ids) {
         const sock = io.sockets.sockets.get(sid);
-        if (sock) sock.emit('game:update', { state: manager.gameView(room, sock.data.playerId), events });
+        if (sock) {
+          sock.emit('game:update', {
+            state: manager.gameView(room, sock.data.playerId),
+            events: eventsFor(events, sock.data.playerId), // 숨은 카드는 당사자에게만
+          });
+        }
       }
     },
   });
@@ -170,8 +203,29 @@ export function createApp({ turnTimeMs = TURN_TIME_MS, defenseTimeMs } = {}) {
         cardIds: Array.isArray(payload.cardIds)
           ? payload.cardIds.filter((x) => typeof x === 'string').slice(0, 12).map((x) => x.slice(0, 16))
           : undefined,
+        swing: payload.swing === true,
       };
       return manager.handleAction(room, socket.data.playerId, action);
+    }));
+
+    socket.on('room:options', withRoom((room, payload) => {
+      manager.setOptions(room, socket.data.playerId, payload);
+    }));
+
+    socket.on('room:say', withRoom((room, payload) => {
+      manager.say(room, socket.data.playerId, payload.phraseId);
+    }));
+
+    socket.on('room:poke', withRoom((room) => {
+      manager.poke(room, socket.data.playerId);
+    }));
+
+    socket.on('room:rematch', withRoom((room, payload) => {
+      manager.voteRematch(room, socket.data.playerId, payload.yes === true);
+    }));
+
+    socket.on('game:wake', withRoom((room) => {
+      manager.wake(room, socket.data.playerId);
     }));
 
     socket.on('disconnect', () => {

@@ -434,7 +434,7 @@ function killPlayer(state, rng, now, p, text, { by = 'weapon', killerId = null, 
 
 /** 회복. 휴진 중이면 0. 실제 회복량 반환 */
 function heal(state, p, amount, label) {
-  if (!p.alive) return 0;
+  if (!p.alive || state.status !== 'active') return 0; // 게임이 끝났으면 no-op (recap 고정)
   if (activeEvent(state) === 'closed') return 0;
   const actual = Math.min(amount, p.maxHp - p.hp);
   if (actual > 0) {
@@ -1003,8 +1003,9 @@ function resolveHit(state, rng, now, pend, armors, { timedOut = false, directRea
   }
 
   if (dmg > 0) {
-    const actual = applyDamage(state, rng, now, T, dmg, { by: 'weapon', fromId: credit, card: pend.card, cause: cardName });
     addLog(state, now, `${T.nickname}에게 ${dmg}의 피해!${blocked ? ` (${blocked} 막음)` : ''}`);
+    // 통계는 피해 적용 전에 기록 (막타로 게임이 끝나면 그 자리에서 recap 이 만들어진다)
+    const actual = Math.min(dmg, T.hp);
     if (!selfHit) {
       A.stats.dealt += actual;
       if (actual > A.stats.bigHit) {
@@ -1018,6 +1019,7 @@ function resolveHit(state, rng, now, pend, armors, { timedOut = false, directRea
         state.stats.maxHit = { fromId: A.id, targetId: T.id, card: pend.card, count: pend.count, amount: actual };
       }
     }
+    applyDamage(state, rng, now, T, dmg, { by: 'weapon', fromId: credit, card: pend.card, cause: cardName });
     if (T.alive && pend.poison) {
       addStatus(T, { type: 'dot', damage: POISON.damage, remaining: POISON.turns, byId: A.id });
       addLog(state, now, `${T.nickname}이(가) 독에 걸렸다! (매 턴 ${POISON.damage}, ${POISON.turns}턴)`);

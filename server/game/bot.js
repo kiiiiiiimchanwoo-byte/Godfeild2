@@ -169,7 +169,7 @@ function pickTarget(state, me, enemies, atk, rng) {
 }
 
 /** 같은 id 무기 묶음 후보: [{id, def, uids, n}] (n = 1..min(3, 보유)) */
-function stackCandidates(me) {
+function stackCandidates(state, me) {
   const groups = new Map();
   for (const c of handOf(me)) {
     if (c.def.type !== 'weapon') continue;
@@ -178,7 +178,8 @@ function stackCandidates(me) {
   }
   const out = [];
   for (const { def, uids } of groups.values()) {
-    for (let n = 1; n <= Math.min(STACK_MAX, uids.length); n++) {
+    const maxN = state.rules.stack ? Math.min(STACK_MAX, uids.length) : 1;
+    for (let n = 1; n <= maxN; n++) {
       if (me.sauce && n >= 3) continue; // SAUCE_STACK
       out.push({ def, n, uids: uids.slice(0, n) });
     }
@@ -205,7 +206,7 @@ function swingAllowed(state, me, cand) {
 
 /** 공격 계획: 최대 atk 후보 (동률이면 적은 장수) + 대상 */
 function bestPlay(state, me, enemies, rng) {
-  let cands = stackCandidates(me);
+  let cands = stackCandidates(state, me);
   if (!cands.length) return null;
   let pool = enemies;
   if (hasStatus(me, 'ticker')) {
@@ -309,7 +310,7 @@ function chooseBotActionV3(state, botId, rng) {
   }
 
   // MAIN: 마무리
-  const cands = stackCandidates(me);
+  const cands = stackCandidates(state, me);
   const gamjaShield = (e) => e.charId === 'GAMJA' && !e.vantaUsed;
   const topHp = Math.max(...livingPlayers(state).map((p) => p.hp));
   // 1) 막타: 죽이는 가장 작은 n

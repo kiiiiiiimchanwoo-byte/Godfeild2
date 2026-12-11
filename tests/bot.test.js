@@ -4,8 +4,10 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame, applyAction, actorId } from '../server/game/engine.js';
-import { chooseBotAction } from '../server/game/bot.js';
+import {
+  createGame, applyAction, actorId, RULES_CLASSIC, RULES_V3, GameError, resolveWillDefault, drainEvents,
+} from '../server/game/engine.js';
+import { chooseBotAction, chooseBotGhostAction } from '../server/game/bot.js';
 import { createSeededRng } from '../server/game/rng.js';
 import { CHARACTER_IDS } from '../server/game/characters.js';
 import { RoomManager } from '../server/rooms.js';
@@ -32,7 +34,7 @@ test('봇 AI: 전원 봇인 게임 2,000판 — 잘못된 행동 0건, 전부 �
 function fixedGame(chars) {
   const rng = createSeededRng(1);
   const roster = chars.map((c, i) => ({ id: 'ABC'[i], nickname: 'ABC'[i], charId: c }));
-  return createGame(roster, { ...rng, shuffle: (a) => a.slice() }, NOW);
+  return createGame(roster, { ...rng, shuffle: (a) => a.slice() }, NOW, { rules: RULES_CLASSIC });
 }
 
 test('봇 AI: 무기로 막타가 가능하면 그 적을 노린다', () => {
@@ -74,6 +76,7 @@ function makeManager(opts = {}) {
   const mgr = new RoomManager({
     rng: createSeededRng(5),
     botDelayMs: 1,
+    paceFactor: 0,
     turnTimeMs: 60_000,
     onRoomUpdate: () => {},
     onGameUpdate: (room) => updates.push(room.game?.turnCount),
@@ -164,4 +167,133 @@ test('방장이 나가면 방장은 봇이 아닌 사람에게 승계', () => {
   const { player: guest } = mgr.joinRoom(room.code, 'B');
   mgr.leave(room, host.id);
   assert.equal(room.hostId, guest.id);
+});
+
+/* ═══════════════════════ V3 봇 (FUN_SPEC 5.3) ═══════════════════════ */
+
+function fixedV3(chars, rules = {}) {
+  const rng = createSeededRng(1);
+  const roster = chars.map((c, i) => ({ id: 'ABCDE'[i], nickname: 'ABCDE'[i], charId: c, isBot: true }));
+  return createGame(roster, { ...rng, shuffle: (a) => a.slice() }, NOW, { rules: { ...RULES_V3, events: false, ...rules } });
+}
+const hand = (state, id, cards) => { state.players[id].hand = cards.map((c, i) => ({ uid: `${id}${i}`, id: c })); };
+
+test('V3 봇: PREP(아이템 1장) → MAIN(같은 턴 공격)', () => {
+  const rng = createSeededRng(3);
+  const s = fixedV3(['DULI', 'KZM', 'JIPPER']);
+  s.players.A.hp = 15;
+  hand(s, 'A', ['bandage', 'sword']);
+  const a1 = chooseBotAction(s, 'A', rng);
+  assert.deepEqual(a1, { type: 'use', cardId: 'A0' });
+  applyAction(s, 'A', a1, rng, NOW);
+  assert.equal(s.order[s.currentIdx], 'A');
+  const a2 = chooseBotAction(s, 'A', rng);
+  assert.equal(a2.type, 'attack');
+  assert.equal(a2.cardId, 'A1');
+  applyAction(s, 'A', a2, rng, NOW);
+});
+
+test('V3 봇: 묶음 막타는 죽이는 가장 작은 장수', () => {
+  const rng = createSeededRng(3);
+  const s = fixedV3(['DULI', 'KZM', 'JIPPER']);
+  hand(s, 'A', ['pipe', 'pipe', 'pipe']);
+  s.players.C.hp = 8;
+  hand(s, 'C', []);
+  assert.deepEqual(chooseBotAction(s, 'A', rng), { type: 'attack', cardIds: ['A0', 'A1'], targetId: 'C' });
+  s.players.C.hp = 4;
+  assert.deepEqual(chooseBotAction(s, 'A', rng), { type: 'attack', cardId: 'A0', targetId: 'C' });
+});
+
+test('V3 봇: 정전이면 손패 많은 적도 막타 공격 / 휴진이면 회복 카드 안 씀', () => {
+  const rng = createSeededRng(3);
+  const s = fixedV3(['DULI', 'KZM', 'JIPPER']);
+  hand(s, 'A', ['sword']);
+  s.players.B.hp = 8;
+  hand(s, 'B', ['lid', 'lid', 'lid', 'lid', 'lid']);
+  s.chaos.id = 'blackout';
+  assert.deepEqual(chooseBotAction(s, 'A', rng), { type: 'attack', cardId: 'A0', targetId: 'B' });
+
+  const c = fixedV3(['KZM', 'DULI', 'JIPPER']);
+  c.players.A.hp = 8;
+  hand(c, 'A', ['bandage', 'firstaid']);
+  c.chaos.id = 'closed';
+  assert.deepEqual(chooseBotAction(c, 'A', rng), { type: 'pray' });
+});
+
+test('V3 봇 방어: 책임 전가는 HP 최고에게 / 칼방어 부분집합 / 2인이면 되돌림', () => {
+  const rng = createSeededRng(3);
+  const s = fixedV3(['DULI', 'KZM', 'JIPPER', 'SETER']);
+  hand(s, 'A', ['sword']);
+  hand(s, 'B', ['blame', 'shield']);
+  s.players.C.hp = 20;
+  applyAction(s, 'A', { type: 'attack', cardId: 'A0', targetId: 'B' }, rng, NOW);
+  assert.deepEqual(chooseBotAction(s, 'B', rng), { type: 'defend', cardIds: ['B0'], targetId: 'D' });
+
+  const p = fixedV3(['DULI', 'KZM', 'JIPPER']);
+  hand(p, 'A', ['keyboard']);
+  hand(p, 'B', ['vest', 'cardboard', 'lid', 'shield']);
+  applyAction(p, 'A', { type: 'attack', cardId: 'A0', targetId: 'B' }, rng, NOW);
+  assert.deepEqual(chooseBotAction(p, 'B', rng), { type: 'defend', cardIds: ['B1', 'B2'] }); // 3+2 = 5 칼방어
+
+  const t = fixedV3(['DULI', 'KZM', 'JIPPER']);
+  t.players.C.alive = false; t.players.C.hp = 0;
+  hand(t, 'A', ['sword']);
+  hand(t, 'B', ['blame']);
+  applyAction(t, 'A', { type: 'attack', cardId: 'A0', targetId: 'B' }, rng, NOW);
+  assert.deepEqual(chooseBotAction(t, 'B', rng), { type: 'defend', cardIds: ['B0'] });
+});
+
+test('V3 유령 봇: 우승 픽(HP 최고) → 충전되면 찜', () => {
+  const rng = createSeededRng(3);
+  const s = fixedV3(['DULI', 'KZM', 'JIPPER', 'SETER']);
+  hand(s, 'A', ['stick']);
+  hand(s, 'B', []);
+  s.players.B.hp = 1;
+  s.players.D.hp = 30;
+  applyAction(s, 'A', { type: 'attack', cardId: 'A0', targetId: 'B' }, rng, NOW);
+  assert.equal(chooseBotGhostAction(s, 'A', rng), null); // 살아 있으면 없음
+  const pick = chooseBotGhostAction(s, 'B', rng);
+  assert.equal(pick.type, 'pick');
+  applyAction(s, 'B', pick, rng, NOW);
+  // 죽은 그 턴(chargedTurn == turnCount)에는 찜하지 않는다
+  s.players.B.ghost.chargedTurn = s.turnCount;
+  assert.equal(chooseBotGhostAction(s, 'B', rng), null);
+  applyAction(s, 'C', { type: 'pass' }, rng, NOW);
+  const h = chooseBotGhostAction(s, 'B', rng);
+  assert.equal(h.type, 'haunt');
+  applyAction(s, 'B', h, rng, NOW);
+  assert.equal(s.players.B.ghost.charge, 0);
+});
+
+test('V3 봇 합법성 퍼즈: 이벤트+유령 켠 300판(3/4/5인) - fallback 0, 미종료 0', () => {
+  const rng = createSeededRng(2026);
+  let fallbacks = 0;
+  for (let g = 0; g < 300; g++) {
+    const n = 3 + (g % 3);
+    const roster = rng.shuffle(CHARACTER_IDS).slice(0, n).map((c, i) => ({ id: `B${i}`, nickname: `B${i}`, charId: c, isBot: true }));
+    const state = createGame(roster, rng, NOW, { rules: RULES_V3 });
+    let guard = 0;
+    while (state.status === 'active') {
+      assert.ok(++guard < 3000, '게임이 끝나지 않음');
+      for (const id of state.order) {
+        for (let k = 0; k < 2; k++) {
+          const ga = chooseBotGhostAction(state, id, rng);
+          if (!ga) break;
+          try { applyAction(state, id, ga, rng, NOW); } catch (e) { if (!(e instanceof GameError)) throw e; fallbacks++; break; }
+        }
+      }
+      while (state.wills.length) resolveWillDefault(state, state.wills[0].fromId, rng, NOW);
+      if (state.status !== 'active') break;
+      const actor = actorId(state);
+      try { applyAction(state, actor, chooseBotAction(state, actor, rng), rng, NOW); } catch (e) {
+        if (!(e instanceof GameError)) throw e;
+        fallbacks++;
+        applyAction(state, actor, state.pending ? { type: 'defend', cardIds: [] } : { type: 'pass' }, rng, NOW);
+      }
+      drainEvents(state);
+    }
+    assert.equal(state.status, 'ended');
+    assert.ok(state.winnerId, '무승부 없음');
+  }
+  assert.equal(fallbacks, 0);
 });

@@ -206,7 +206,10 @@ export function badgeEl(app, id) {
 export function resetBoard() {
   panelMap.clear();
   $('#opponents').replaceChildren();
-  $('#my-panel').replaceChildren();
+  const mp = $('#my-panel');
+  mp.replaceChildren();
+  mp._built = false;
+  mp._hp = null;
   $('#turn-ribbon').replaceChildren();
 }
 
@@ -230,6 +233,7 @@ export function renderBoard(app) {
   const screen = $('#screen-battle');
   screen.dataset.heat = String(Math.max(0, Math.min(5, s.heat || 0)));
   screen.classList.toggle('blackout', s.chaos?.id === 'blackout');
+  screen.classList.toggle('static-fx', !!(reducedMotion() || app.settings?.shake === false));
   const me = s.players[app.myId];
   screen.classList.toggle('me-blind', !!(me?.alive && hasStatus(me, 'blind')));
 
@@ -497,11 +501,11 @@ export function renderInput(app) {
   if (!s) return;
   const x = ctxOf(app);
   const screen = $('#screen-battle');
-  screen.classList.toggle('ghost-mode', !!(x.me && !x.alive));
+  screen.classList.toggle('ghost-mode', !!(x.me && !x.alive && x.active && !app.deathHold));
   screen.classList.toggle('my-turn', x.myTurn);
   screen.classList.toggle('my-defense', x.defending);
 
-  if (x.me && !x.alive && x.active) {
+  if (x.me && !x.alive && x.active && !app.deathHold) {
     $('#hand').classList.add('hidden');
     show('#ghost-panel', true);
     renderGhostPanel(app);
