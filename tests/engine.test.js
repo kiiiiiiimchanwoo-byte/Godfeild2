@@ -746,14 +746,11 @@ test('V3 F2: DuLi 노래 = 5 + 과열, 휴진 중엔 NO_HEAL', () => {
   assert.throws(() => act(g2, 'P0', { type: 'ability' }), (e) => e.code === 'NO_HEAL' && e.message === '병원 휴진 중엔 회복 못 해요');
 });
 
-test('V3: 필드 붕괴는 60턴부터, 10턴마다 +1', () => {
+test('V3: 턴 수 제한이 없다 (필드 붕괴 없음)', () => {
   const g = makeV3(T3);
-  g.turnCount = g.rules.collapseTurn;
+  g.turnCount = 500;
   act(g, 'P0', { type: 'pass' });
-  assert.equal(g.players.P1.hp, MAX(g) - 1);
-  g.turnCount = g.rules.collapseTurn + g.rules.collapseEvery;
-  act(g, 'P1', { type: 'pass' });
-  assert.equal(g.players.P2.hp, MAX(g) - 2);
+  assert.equal(g.players.P1.hp, MAX(g));
 });
 
 /* ───────────── F3 겹쳐 치기 ───────────── */

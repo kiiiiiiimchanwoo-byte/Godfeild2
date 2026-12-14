@@ -594,7 +594,7 @@ function beginTurnLoop(state, rng, now) {
     if (!p.alive) { advanceIdx(state); continue; }
 
     // 6) 필드 붕괴 (장기전 방지)
-    if (state.turnCount > rules.collapseTurn) {
+    if (Number.isFinite(rules.collapseTurn) && state.turnCount > rules.collapseTurn) {
       const dmg = 1 + Math.floor((state.turnCount - rules.collapseTurn - 1) / rules.collapseEvery);
       addLog(state, now, `필드가 무너진다! ${p.nickname}의 HP가 ${dmg} 감소했다.`);
       applyDamage(state, rng, now, p, dmg, { by: 'collapse', cause: '필드 붕괴' });
