@@ -19,5 +19,5 @@ export const RULES_V3 = Object.freeze({
   id: 'v3', maxHp: 52, maxHpByCount: Object.freeze({ 3: 58, 4: 54, 5: 52 }), collapseTurn: Infinity, collapseEvery: 10, dryTurn: 64,
   itemFree: true, heat: true, stack: true, swing: true, perfect: true,
   deckV3: true, events: true, ghost: true, will: true, grudge: true,
-  spreadTargeting: true, presentation: true,
+  spreadTargeting: true, presentation: true, siege: true,
 });

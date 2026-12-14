@@ -260,6 +260,9 @@ function buildBeats(state, events) {
       case 'bountyDraw':
         push(0, () => floatText(ev.playerId, '+1장 현상금', 'gold'), i);
         break;
+      case 'siege':
+        push(0, () => { floatText(ev.playerId, `오기 +${ev.count}장`, 'gold'); if (ev.playerId === app.myId) sound('draw'); }, i);
+        break;
       case 'counter':
         push(bm('counter'), () => { caption('같이 가자!', 'blue'); sound('hitS'); }, i);
         break;

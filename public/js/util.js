@@ -48,7 +48,7 @@ export const DEFAULT_BEAT_MS = {
   loot: 350, wanted: 300, finalTwo: 900, heatUp: 800, chaosStart: 1100, hauntResult: 400,
   willDone: 450,
   turnStart: 0, draw: 0, roundStart: 0, chaosForecast: 0, chaosEnd: 0, ghostCharge: 0,
-  haunt: 0, ghostPick: 0, willOpen: 0, bountyDraw: 0, block: 0,
+  haunt: 0, ghostPick: 0, willOpen: 0, bountyDraw: 0, siege: 0, block: 0,
 };
 
 export const DEFAULT_PHRASES = [

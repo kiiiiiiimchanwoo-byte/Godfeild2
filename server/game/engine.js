@@ -22,7 +22,7 @@
 import { CHARACTERS, MAX_HP, BALANCE as B, abilityOf } from './characters.js';
 import {
   cardDef, buildDeck, START_HAND, HAND_MAX, DRAW_PER_TURN, PRAY_DRAW, POISON,
-  STACK_MAX, ATK_CAP, SWING, HEAT, GRUDGE, GHOST, PERFECT_DMG, REDIRECT_MAX, TICKER_DMG, WILL_MS,
+  STACK_MAX, ATK_CAP, SWING, HEAT, GRUDGE, SIEGE, GHOST, PERFECT_DMG, REDIRECT_MAX, TICKER_DMG, WILL_MS,
 } from './cards.js';
 import { RULES_CLASSIC, RULES_V3 } from './rules.js';
 import {
@@ -128,6 +128,7 @@ export function createGame(roster, rng, now = Date.now, opts = {}) {
       itemUsedTurn: false,     // V3: 아이템은 턴당 1장
       sauce: false,            // 핫소스 장전
       grudgeId: null,          // 원한: 나에게 마지막으로 무기 피해를 준 사람
+      hitBy: [],               // 포위 보정: 내 지난 턴 이후 나에게 무기 피해를 준 서로 다른 사람
       wanted: false,           // 현상범
       kills: 0,
       place: null,
@@ -570,6 +571,7 @@ function beginTurnLoop(state, rng, now) {
 
     state.turnCount += 1;
     state.phaseSeq += 1;
+    p.hitBy = [];
     addLog(state, now, `— ${p.nickname}의 턴 —`);
     pushEvent(state, { type: 'turnStart', playerId: p.id, turn: state.turnCount, round: state.round });
 
@@ -1030,6 +1032,16 @@ function resolveHit(state, rng, now, pend, armors, { timedOut = false, directRea
       addStatus(T, { type: 'dot', damage: POISON.damage, remaining: POISON.turns, byId: A.id });
       addLog(state, now, `${T.nickname}이(가) 독에 걸렸다! (매 턴 ${POISON.damage}, ${POISON.turns}턴)`);
       pushEvent(state, { type: 'status', targetId: T.id, status: 'dot', byId: A.id });
+    }
+    if (!selfHit && rules.siege && T.alive && A.id !== T.id) {
+      if (!T.hitBy.includes(A.id)) T.hitBy.push(A.id);
+      if (T.hitBy.length >= SIEGE.minAttackers && state.status === 'active') {
+        const n = drawCards(state, rng, now, T, SIEGE.draw, { reason: 'siege' });
+        if (n > 0) {
+          addLog(state, now, `집중포화! ${T.nickname}이(가) 오기로 카드 ${n}장을 뽑았다.`);
+          pushEvent(state, { type: 'siege', playerId: T.id, count: n });
+        }
+      }
     }
     if (!selfHit && rules.grudge && state.status === 'active') {
       if (T.alive) T.grudgeId = A.id;

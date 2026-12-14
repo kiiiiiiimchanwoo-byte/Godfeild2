@@ -1712,3 +1712,24 @@ test('V3: 64턴이 넘으면 방어구와 회복 카드는 뽑히지 않는다',
   act(g, 'P1', { type: 'pray' });
   assert.deepEqual(g.players.P1.hand.map((c) => c.id), ['lid', 'bandage']);
 });
+
+test('V3: 집중포화 - 서로 다른 두 명에게 맞으면 맞을 때마다 카드 1장 (한 명에게만 맞으면 없음)', () => {
+  const g = makeV3(T3);
+  g.deck = ['stick', 'pipe', 'stick', 'pipe', 'stick', 'pipe'];
+  setHand(g, 'P0', ['stick']);
+  setHand(g, 'P1', ['stick']);
+  setHand(g, 'P2', []);
+  drainEvents(g);
+  act(g, 'P0', { type: 'attack', cardId: 'P0:0', targetId: 'P2' });
+  if (g.pending) act(g, 'P2', { type: 'defend', cardIds: [] });
+  assert.equal(drainEvents(g).filter((e) => e.type === 'siege').length, 0); // 한 명에게만 맞음
+  act(g, 'P1', { type: 'attack', cardId: 'P1:0', targetId: 'P2' });
+  if (g.pending) act(g, 'P2', { type: 'defend', cardIds: [] });
+  const sieges = drainEvents(g).filter((e) => e.type === 'siege');
+  assert.equal(sieges.length, 1); // 두 번째 사람에게 맞아 오기 발동
+  assert.equal(sieges[0].playerId, 'P2');
+});
+
+test('클래식: 집중포화 없음', () => {
+  assert.equal(RULES_CLASSIC.siege, undefined);
+});

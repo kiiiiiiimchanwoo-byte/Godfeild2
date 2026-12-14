@@ -22,6 +22,8 @@ export const ATK_CAP = 20;      // 무기 공격력 상한
 export const SWING = { atkMult: 2, hitMult: 0.5, whiff: 2 };
 export const HEAT = { startRound: 3, every: 2, max: 3, duel: 2 };
 export const GRUDGE = { revengeBonus: 2, lootCards: 2, bountyDraw: 1 };
+// 포위 보정: 내 턴 사이에 서로 다른 minAttackers 명 이상에게 맞으면, 맞을 때마다 카드 draw 장
+export const SIEGE = { minAttackers: 2, draw: 1 };
 export const GHOST = { hexChance: 55, hexDamage: 1 };
 export const PERFECT_DMG = 2;
 export const REDIRECT_MAX = 2;
