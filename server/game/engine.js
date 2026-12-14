@@ -260,16 +260,22 @@ function modsText(m) {
 
 /** 덱에서 n장 뽑기. 손패가 꽉 차면 멈춘다. 덱이 비면 버린 더미를 섞는다. */
 function drawCards(state, rng, now, p, n, { silent = false, reason } = {}) {
+  // V3: dryTurn 을 넘기면 방어구와 회복 아이템은 더 이상 뽑히지 않는다 (끝없이 버티기 방지)
+  const dry = Number.isFinite(state.rules.dryTurn) && state.turnCount > state.rules.dryTurn;
+  const banned = (id) => { const d = cardDef(id); return d.type === 'armor' || d.effect === 'heal'; };
   let drawn = 0;
   for (let i = 0; i < n; i++) {
     if (p.hand.length >= HAND_MAX) break;
-    if (state.deck.length === 0) {
+    let idx = dry ? state.deck.findIndex((id) => !banned(id)) : (state.deck.length ? 0 : -1);
+    if (idx < 0) {
       if (state.discard.length === 0) break;
-      state.deck = rng.shuffle(state.discard);
+      state.deck = dry ? rng.shuffle([...state.deck, ...state.discard]) : rng.shuffle(state.discard);
       state.discard = [];
       addLog(state, now, '덱이 비어 버린 카드를 다시 섞었다.');
+      idx = dry ? state.deck.findIndex((id) => !banned(id)) : 0;
+      if (idx < 0) break;
     }
-    p.hand.push({ uid: newUid(state), id: state.deck.shift() });
+    p.hand.push({ uid: newUid(state), id: state.deck.splice(idx, 1)[0] });
     drawn++;
   }
   if (drawn > 0 && !silent) {

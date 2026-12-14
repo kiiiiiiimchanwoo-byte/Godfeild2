@@ -16,7 +16,7 @@ export const RULES_CLASSIC = Object.freeze({
  * 명세 시작값 36 (손잡이 범위 32~40) 으로는 목표 판 길이에 못 미쳐 손잡이 1 을 범위 밖으로 늘렸다.
  */
 export const RULES_V3 = Object.freeze({
-  id: 'v3', maxHp: 52, maxHpByCount: Object.freeze({ 3: 58, 4: 54, 5: 52 }), collapseTurn: Infinity, collapseEvery: 10,
+  id: 'v3', maxHp: 52, maxHpByCount: Object.freeze({ 3: 58, 4: 54, 5: 52 }), collapseTurn: Infinity, collapseEvery: 10, dryTurn: 64,
   itemFree: true, heat: true, stack: true, swing: true, perfect: true,
   deckV3: true, events: true, ghost: true, will: true, grudge: true,
   spreadTargeting: true, presentation: true,

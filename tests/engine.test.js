@@ -1697,3 +1697,18 @@ test('V3 publicState: rules/round/heat/chaos/me.atk/pending 필드', () => {
     assert.ok(k in pl, k);
   }
 });
+
+test('V3: 64턴이 넘으면 방어구와 회복 카드는 뽑히지 않는다', () => {
+  const g = makeV3(T3);
+  g.turnCount = g.rules.dryTurn + 1;
+  g.players.P0.hand = [];
+  g.deck = ['lid', 'bandage', 'shield', 'firstaid', 'stick', 'pipe', 'energy'];
+  act(g, 'P0', { type: 'pray' });
+  const ids = g.players.P0.hand.map((c) => c.id);
+  assert.deepEqual(ids, ['stick', 'pipe']);
+  g.turnCount = 10;
+  g.players.P1.hand = [];
+  g.deck = ['lid', 'bandage', 'stick'];
+  act(g, 'P1', { type: 'pray' });
+  assert.deepEqual(g.players.P1.hand.map((c) => c.id), ['lid', 'bandage']);
+});
